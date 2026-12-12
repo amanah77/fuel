@@ -59,13 +59,23 @@ sinkron antar perangkat. Dataset bawaan yang tidak lagi terdaftar di
 pengunjung (dataset buatan sendiri tetap aman).
 
 Di panel "Narasi & musik", tiap klip bisa diketik narasi sendiri: ketikan
-menjadi caption besar dan dibacakan suara browser (speechSynthesis, suara
-Indonesia bila tersedia), tersimpan per dataset+klip di perangkat ini.
-Prioritas suara per klip: audio upload custom (MP3/WAV/M4A/OGG, disimpan di
-IndexedDB) > ketikan suara browser > narator bawaan. Caption ketikan ikut
-terbakar di ekspor video/gambar, tapi suara browser tidak bisa direkam ke
-file ekspor — klip ketikan di ekspor hanya caption + musik. Kalau suara
-harus ikut ekspor, upload MP3 sendiri. Di halaman standalone ada panel
+menjadi caption besar, tersimpan per dataset+klip di perangkat ini, dan bisa
+didengar memakai suara browser (speechSynthesis, suara Indonesia bila
+tersedia). Ketikan juga bisa dibuatkan suara Google Gemini TTS lewat
+Cloudflare Worker `https://animasi-data-tts.pndmyid.workers.dev/tts` dengan
+tombol "Generate swara Google"; WAV hasilnya disimpan di IndexedDB sebagai
+audio custom, jadi ikut diputar dan masuk ekspor video. API key Google hanya
+ada di secret Worker. Pengguna memasukkan `APP_PIN` yang sama dengan secret
+Worker di panel; PIN itu hanya tersimpan di localStorage browser/perangkat
+ini dan bisa dihapus dengan tombol "Hapus PIN". Kalau ketikan diubah setelah
+suara Google dibuat, panel menandai caption dan suara bisa tidak sinkron
+sampai di-generate ulang.
+
+Prioritas suara per klip: audio Google/upload custom (MP3/WAV/M4A/OGG,
+disimpan di IndexedDB) > ketikan suara browser > narator bawaan. Caption
+ketikan ikut terbakar di ekspor video/gambar. Suara browser tidak bisa
+direkam ke file ekspor, jadi klip ketikan tanpa audio Google/upload di ekspor
+hanya caption + musik. Di halaman standalone ada panel
 "File standalone & backup":
 
 - **Unduh file standalone** — satu file HTML dengan snapshot dataset
@@ -73,5 +83,7 @@ harus ikut ekspor, upload MP3 sendiri. Di halaman standalone ada panel
 - **Backup data (JSON)** — simpan semua dataset ke satu file JSON.
 - **Impor backup JSON** — muat backup itu di perangkat/browser lain.
 
-Satu-satunya yang diambil dari internet adalah font IBM Plex dari Google
-Fonts; tanpa internet web app tetap jalan dengan font bawaan sistem.
+Yang diambil dari internet adalah font IBM Plex dari Google Fonts dan, hanya
+saat tombol generate ditekan, suara Google TTS dari Cloudflare Worker di
+atas; tanpa internet web app tetap jalan dengan font bawaan sistem, narator
+bawaan, upload custom, dan suara Google yang sudah tersimpan di perangkat.
