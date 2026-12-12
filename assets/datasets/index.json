@@ -1,0 +1,11 @@
+{
+  "_comment": "Daftar dataset yang dimuat web app. Menambah dataset: buat file JSON baru di folder ini (ikuti format bitcoin.json), lalu daftarkan di sini. Mengubah dataset lama: edit file JSON-nya dan naikkan field version di file itu.",
+  "schemaVersion": 1,
+  "datasets": [
+    {
+      "slug": "bitcoin",
+      "file": "bitcoin.json",
+      "title": "Harga Bitcoin dari awal sampai sekarang"
+    }
+  ]
+}
