@@ -8,7 +8,10 @@ jejak dot/logo custom dengan halo hijau-merah, ATH hijau, ATL (tahun) merah,
 panel "Cara angka berubah", panel bahasa (Indonesia, English, Spanyol,
 Mandarin, Jepang) & mata uang (Rupiah/Dollar/satuan asli, kurs manual 1 USD =
 Rp18.000), input manual/tempel/CSV, ekspor video MP4 60 fps dan gambar
-720×1280.
+720×1280. Tampilannya layout studio: di layar lebar panel kontrol dan panel
+"Paste JSON dataset" ada di kiri, panggung animasi portrait 9:16 sticky di
+kanan (portrait hanya untuk panggungnya, bukan seluruh halaman); di HP
+animasi tampil dulu di atas, panel-panel di bawahnya.
 
 ## Struktur file
 
@@ -41,8 +44,21 @@ Rp18.000), input manual/tempel/CSV, ekspor video MP4 60 fps dan gambar
 
 ## Menambah / mengubah dataset
 
-Dataset sengaja dipisah jadi file JSON supaya gampang dibaca dan diedit,
-termasuk oleh agent AI lain, tanpa mengutak-atik `index.html`:
+Cara tercepat: paste dataset langsung di panel **"Paste JSON dataset"** di
+halaman utama, lalu tekan **"Generate grafik"**. Format yang dikenali:
+skema dataset bawaan, `{title, unit, points:[{date, value}]}`, array
+`{date, value}`, varian `tanggal/nilai` dan `time/price`,
+`data/observations`, peta tanggal→nilai, serta CSV/TSV tempelan Excel.
+Judul dan satuan terisi otomatis (bisa diubah), ada pratinjau jumlah titik
+dan rentang tanggal, tanggal dobel dipakai yang terakhir, dan error
+ditampilkan dalam Bahasa Indonesia. Dataset hasil paste langsung jadi
+grafik, tersimpan di browser setelah reload, bisa diedit/dihapus/diekspor,
+dan otomatis dapat klip narasi dari momen penting (awal, naik/turun tajam,
+rekor, akhir) yang siap diedit, di-generate suara Google, atau diupload
+MP3 sendiri. Dataset Pertamax bawaan tetap ada.
+
+Dataset bawaan sengaja dipisah jadi file JSON supaya gampang dibaca dan
+diedit, termasuk oleh agent AI lain, tanpa mengutak-atik `index.html`:
 
 - **Dataset baru:** buat file JSON baru di `assets/datasets/` mengikuti
   format `pertamax.json`, lalu daftarkan di `assets/datasets/index.json`.
@@ -58,7 +74,12 @@ sinkron antar perangkat. Dataset bawaan yang tidak lagi terdaftar di
 `assets/datasets/index.json` otomatis dihapus dari salinan lokal browser
 pengunjung (dataset buatan sendiri tetap aman).
 
-Di panel "Narasi & musik", tiap klip bisa diketik narasi sendiri: ketikan
+Di panel "Narasi & musik", daftar klip tampil ringkas satu baris per klip
+(tanggal, caption, status suara, durasi). Ikon pensil di kanan tiap baris
+membuka editor klip itu saja — ketikan/caption, "Generate swara Google",
+"Dengar ketikan", upload audio, dengar/hapus audio custom, dan hapus
+ketikan — lalu menutupnya kembali ke daftar ringkas. Tiap klip bisa diketik
+narasi sendiri: ketikan
 menjadi caption besar, tersimpan per dataset+klip di perangkat ini, dan bisa
 didengar memakai suara browser (speechSynthesis, suara Indonesia bila
 tersedia). Ketikan juga bisa dibuatkan suara Google Gemini TTS lewat
