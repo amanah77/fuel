@@ -2658,11 +2658,12 @@ function paste9DropPhrase(pct) {
 /* Angka yang dibaca/ditulis di narasi & caption template hanya
    3 digit signifikan pertama + kata skala, biar ekor digitnya tidak
    ikut dibaca: 580.933 -> "580 ribu", 580.000.100 -> "580 juta-an",
-   78.598.694 -> "78,6 juta", 677.745.726 -> "678 juta". Skala ribu
-   mengambil 3 digit awal apa adanya; juta ke atas dibulatkan ke
-   3 digit signifikan, dan "-an" menandai nilai aslinya masih di
-   atas angka bulat yang disebut. Nilai persis tetap tampil di
-   grafik. Di bawah 1.000 angka disebut apa adanya. */
+   78.598.694 -> "78,5 juta", 677.745.726 -> "677 juta". Semua skala
+   dipotong ke bawah (truncate) ke 3 digit signifikan, tidak pernah
+   dibulatkan ke atas biar angka yang disebut tidak melebihi nilai
+   aslinya; "-an" hanya untuk nilai yang nyaris persis di atas angka
+   bulat ratusan yang disebut. Nilai persis tetap tampil di grafik.
+   Di bawah 1.000 angka disebut apa adanya. */
 function paste9TemplateParts(value) {
   var abs = Math.abs(value);
   if (!(abs >= 1e3) || !isFinite(value)) return null;
@@ -2674,13 +2675,11 @@ function paste9TemplateParts(value) {
     var mantissa = value / divisor;
     var decimals = Math.abs(mantissa) >= 100 ? 0 : Math.abs(mantissa) >= 10 ? 1 : 2;
     var factor = Math.pow(10, decimals);
-    var scaled = divisor === 1e3
-      ? Math.trunc(mantissa * factor) / factor
-      : Math.round(mantissa * factor) / factor;
-    /* Pembulatan bisa naik kelas, misalnya 999,6 juta -> 1 miliar. */
-    if (Math.abs(scaled) >= 1000 && i > 0) { i -= 1; continue; }
+    var scaled = Math.trunc(mantissa * factor +
+      (mantissa < 0 ? -1e-9 : 1e-9)) / factor;
     var shown = scaled * divisor;
-    if (divisor >= 1e6 && Math.abs(scaled) >= 100 && value > 0 && shown < value) {
+    if (divisor >= 1e6 && Math.abs(scaled) >= 100 && value > 0 &&
+        shown < value && value - shown < divisor / 1000) {
       word += "-an";
     }
     return {
@@ -2700,6 +2699,40 @@ function paste9TemplateApprox(value, prefix, suffix) {
   var parts = paste9TemplateParts(value);
   if (!parts || !(value > 0) || parts.word.slice(-3) === "-an") return phrase;
   if (parts.shown > value * 1.004) return "hampir " + phrase;
+  if (parts.shown < value * 0.996) return "tembus " + phrase;
+  return phrase;
+}
+/* Kata mata uang disebut jarang-jarang saja biar klip tidak
+   kepanjangan: lengkap di hook dan rekor, klip tengah/penutup cukup
+   angka + skala. Polanya tetap (deterministik), bukan acak tiap
+   reload. Di ucapan kata mata uang ditaruh sesudah skala
+   ("78,5 juta rupiah per ton"); caption tetap pakai awalan singkat
+   ("Rp78,5 JUTA") di momen yang sama. */
+function paste9CurrencyWord(prefix) {
+  var key = String(prefix || "").trim().toLowerCase();
+  if (key === "rp" || key === "rp." || key === "rupiah") return "rupiah";
+  if (key === "$" || key === "usd" || key === "us$") return "dolar";
+  if (key === "€" || key === "eur") return "euro";
+  if (key === "£" || key === "gbp") return "pound";
+  if (key === "¥" || key === "jpy") return "yen";
+  if (key === "cny") return "yuan";
+  if (key === "rm" || key === "myr") return "ringgit";
+  if (key === "sgd") return "dolar Singapura";
+  return "";
+}
+function paste9TemplateSpoken(value, prefix, suffix, showCurrency) {
+  var currencyWord = paste9CurrencyWord(prefix);
+  if (!currencyWord) return paste9TemplateValue(value, prefix, suffix);
+  var spokenSuffix = paste9SpokenSuffix(suffix);
+  var parts = paste9TemplateParts(value);
+  var base = parts ? parts.text + " " + parts.word
+    : paste9FormatValue(value, "", "");
+  return base + (showCurrency ? " " + currencyWord : "") + spokenSuffix;
+}
+function paste9TemplateApproxSpoken(value, prefix, suffix, showCurrency) {
+  var phrase = paste9TemplateSpoken(value, prefix, suffix, showCurrency);
+  var parts = paste9TemplateParts(value);
+  if (!parts || !(value > 0) || parts.word.slice(-3) === "-an") return phrase;
   if (parts.shown < value * 0.996) return "tembus " + phrase;
   return phrase;
 }
@@ -2914,11 +2947,17 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     var direction = pct > 0.04 ? 1 : pct < -0.04 ? -1 : 0;
     var ratioStart = points[0].value > 0 && pt.value > 0
       ? pt.value / points[0].value : 0;
-    /* Satuan per-... disebut di hook dan penutup; di tengah cukup
-       nilai ringkasnya, persis caption Pertamax. */
-    var valFull = paste9TemplateValue(pt.value, unitPrefix, unitSuffix);
-    var valShort = paste9TemplateValue(pt.value, unitPrefix, shortSuffix);
-    var approxShort = paste9TemplateApprox(pt.value, unitPrefix, shortSuffix);
+    /* Mata uang lengkap hanya di hook dan rekor (penutup ikut lengkap
+       kalau rekornya di awal atau justru di penutup); klip lain cukup
+       angka + skala. Satuan per-... hanya di hook. */
+    var showCurrency = pos === 0 || idx === maxIdx ||
+      (maxIdx === 0 && pos === indices.length - 1);
+    var valFull = paste9TemplateSpoken(pt.value, unitPrefix, unitSuffix, showCurrency);
+    var valShort = paste9TemplateSpoken(pt.value, unitPrefix, shortSuffix, showCurrency);
+    var approxShort = paste9TemplateApproxSpoken(pt.value, unitPrefix, shortSuffix, showCurrency);
+    var capShort = paste9TemplateValue(pt.value,
+      paste9CurrencyWord(unitPrefix) && !showCurrency ? "" : unitPrefix,
+      shortSuffix);
     var role, spoken, caption;
     if (pos === 0) {
       role = "opening";
@@ -2930,22 +2969,22 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
         ? "Dulu " + topicPhrase + "cuma " + valFull + "! Sekarang?"
         : "Dulu " + topicPhrase + "di " + valFull + "! Sekarang?";
       caption = cheapStart
-        ? "DULU CUMA " + valShort + "! SEKARANG?"
-        : "DULU " + valShort + "! SEKARANG?";
+        ? "DULU CUMA " + capShort + "! SEKARANG?"
+        : "DULU " + capShort + "! SEKARANG?";
     } else if (pos === indices.length - 1) {
       role = "final";
       var ratioText = paste9MultiplierText(ratioStart);
       if (idx === maxIdx) {
-        spoken = "Sekarang rekor baru, " + valFull +
+        spoken = "Sekarang rekor baru, " + valShort +
           (ratioText ? ", " + ratioText : "") + "!";
-        caption = "REKOR BARU! " + valShort + paste9MultiplierCaption(ratioStart);
+        caption = "REKOR BARU! " + capShort + paste9MultiplierCaption(ratioStart);
       } else if (idx === minIdx) {
-        spoken = "Sekarang titik terendah, " + valFull +
+        spoken = "Sekarang titik terendah, " + valShort +
           (ratioText ? ", " + ratioText : "") + "!";
-        caption = "TITIK TERENDAH! " + valShort;
+        caption = "TITIK TERENDAH! " + capShort;
       } else {
-        spoken = "Sekarang " + valFull + (ratioText ? ", " + ratioText : "") + "!";
-        caption = "SEKARANG " + valShort +
+        spoken = "Sekarang " + valShort + (ratioText ? ", " + ratioText : "") + "!";
+        caption = "SEKARANG " + capShort +
           (paste9MultiplierCaption(ratioStart) || "!");
       }
     } else if (idx === maxIdx) {
@@ -2958,11 +2997,11 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
           (spanYears >= 3 && year ? year + " " : "") +
           "meledak ke " + recordValue + "!"
         : "Sempat sentuh rekor di " + valShort + "!";
-      caption = recordStrong ? "REKOR BARU! " + valShort : "REKOR! " + valShort;
+      caption = recordStrong ? "REKOR BARU! " + capShort : "REKOR! " + capShort;
     } else if (idx === minIdx && direction < 0) {
       role = "trough";
       spoken = "Eh, meluncur sampai titik terendah di " + valShort + "!";
-      caption = "TITIK TERENDAH! " + valShort;
+      caption = "TITIK TERENDAH! " + capShort;
     } else if (direction > 0) {
       if (reasons[idx] === "breakthrough") {
         role = "breakthrough";
@@ -2971,48 +3010,48 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
           : approxShort.indexOf("hampir ") === 0
             ? (prevDirection < 0 ? "Naik lagi… hampir tembus " : "Wah, hampir tembus ") + valShort + "!"
             : (prevDirection < 0 ? "Naik lagi… tembus " : "Wah, tembus ") + valShort + "!";
-        caption = "TEMBUS " + valShort + "!";
+        caption = "TEMBUS " + capShort + "!";
       } else if (prevDirection < 0) {
         role = "rebound";
         spoken = (pct >= 0.35 ? "Tapi tunggu, naik lagi sampai " : "Naik lagi sampai ") +
           approxShort + "!";
-        caption = "NAIK LAGI! " + valShort;
+        caption = "NAIK LAGI! " + capShort;
       } else if (pct <= 0.18) {
         role = pos === 1 ? "early" : "rise";
         spoken = "Naik tipis ke " + valShort + "!";
-        caption = "NAIK TIPIS " + valShort;
+        caption = "NAIK TIPIS " + capShort;
       } else {
         role = pos === 1 ? "early" : "rise";
         spoken = (pos === 1 || pos % 2 === 1
           ? "Naik terus… sampai " : "Belum berhenti, naik sampai ") + approxShort + "!";
-        caption = "NAIK TERUS! " + valShort;
+        caption = "NAIK TERUS! " + capShort;
       }
     } else if (direction < 0) {
       role = "drop";
       if (pct <= -0.35) {
         spoken = "Eh, anjlok ke " + valShort + "!";
-        caption = "EH, ANJLOK! " + valShort;
+        caption = "EH, ANJLOK! " + capShort;
       } else if (pos === 1) {
         spoken = "Eh, malah turun ke " + valShort + "!";
-        caption = "EH, TURUN! " + valShort;
+        caption = "EH, TURUN! " + capShort;
       } else if (prevDirection > 0) {
         spoken = pct <= -0.12
           ? "Eh, turun lagi ke " + valShort + "!"
           : "Turun tipis ke " + valShort + "!";
         caption = pct <= -0.12
-          ? "EH, TURUN LAGI! " + valShort
-          : "TURUN TIPIS " + valShort;
+          ? "EH, TURUN LAGI! " + capShort
+          : "TURUN TIPIS " + capShort;
       } else if (pct <= -0.12) {
         spoken = "Turun terus… sampai " + valShort + "!";
-        caption = "TURUN TERUS! " + valShort;
+        caption = "TURUN TERUS! " + capShort;
       } else {
         spoken = "Turun tipis ke " + valShort + "!";
-        caption = "TURUN TIPIS " + valShort;
+        caption = "TURUN TIPIS " + capShort;
       }
     } else {
       role = "flat";
       spoken = "Masih santai di " + valShort + "…";
-      caption = "MASIH SANTAI " + valShort;
+      caption = "MASIH SANTAI " + capShort;
     }
     var hold = role === "opening" || role === "peak" || role === "final" ||
       pct <= -0.35 || (role === "rebound" && pct >= 0.35);
@@ -3043,7 +3082,7 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   });
   return {
     language: "id", autoGenerated: true, template: "pertamax",
-    story: false, version: 5,
+    story: false, version: 6,
     script: clips.map(function (clip) { return clip.spokenText; }).join(" "),
     clips: clips
   };
