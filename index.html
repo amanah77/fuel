@@ -418,7 +418,7 @@ function nar9Clips(narration, custom, typed) {
       var customSource = cu ? (cu.source || "upload") : null;
       var isGoogle = customSource === "google";
       var googleText = isGoogle ? String(cu.generatedText || "") : "";
-      var googleStale = isGoogle && googleText.trim() !== typedText.trim();
+      var googleStale = isGoogle && (googleText.trim() !== typedText.trim() || String(cu.voice || "") !== nar9GoogleVoiceVersion);
       /* Audio Google yang teksnya sudah berubah tidak diputar/diekspor diam-diam:
          klip jatuh ke teks baru (suara browser) sampai digenerate ulang. */
       var effectiveCustom = cu && !googleStale ? cu : null;
@@ -505,6 +505,8 @@ function nar9TypedDuration(text) {
    ada di secret Worker; APP_PIN dimasukkan pengguna dan hanya disimpan
    di localStorage browser/perangkat ini. */
 var nar9GoogleTtsUrl = "https://animasi-data-tts.pndmyid.workers.dev/tts";
+var nar9GoogleVoice = "Fenrir";
+var nar9GoogleVoiceVersion = "fenrir-remaja-v1";
 var nar9GooglePinKey = "animasi-data-google-tts-pin-v1";
 function nar9GooglePinLoad() {
   try { return window.localStorage.getItem(nar9GooglePinKey) || ""; }
@@ -752,7 +754,8 @@ async function nar9CustomLoad(datasetKey) {
         name: rec.name || "",
         duration: Number(rec.duration) || 0,
         source: rec.source || "upload",
-        generatedText: rec.generatedText || ""
+        generatedText: rec.generatedText || "",
+        voice: rec.voice || ""
       };
     }
   });
@@ -765,7 +768,8 @@ function nar9CustomSave(datasetKey, clipId, blob, name, duration, metadata) {
       key: datasetKey + "::" + clipId, datasetKey: datasetKey, clipId: clipId,
       blob: blob, name: name || "", duration: duration || 0, updatedAt: Date.now(),
       source: metadata.source || "upload",
-      generatedText: metadata.generatedText || ""
+      generatedText: metadata.generatedText || "",
+      voice: metadata.voice || ""
     });
   });
 }
@@ -1130,7 +1134,7 @@ var nar9GoogleStrings = {
     googleBadge: "Google",
     googleStaleBadge: "Google · teks berubah",
     uploadBadge: "Upload custom",
-    googleSource: "Sumber: Google AI TTS · Puck",
+    googleSource: "Sumber: Google AI TTS · Fenrir",
     googleStale: "⚠ Ketikan wis berubah soko teks sing digawe swara Google iki, dadi caption lan swara bisa ora sinkron. Klik “Generate swara Google” gawe generate ulang, utawa hapus swara Google.",
     removeGoogle: "Hapus swara Google",
     googleGenerateAll: "Generate kabeh klip Google",
@@ -1169,7 +1173,7 @@ var nar9GoogleStrings = {
     googleBadge: "Google",
     googleStaleBadge: "Google · text changed",
     uploadBadge: "Custom upload",
-    googleSource: "Source: Google AI TTS · Puck",
+    googleSource: "Source: Google AI TTS · Fenrir",
     googleStale: "⚠ The typed text changed after this Google voice was generated, so caption and voice may no longer match. Generate the Google voice again or remove it.",
     removeGoogle: "Remove Google voice",
     googleGenerateAll: "Generate all Google clips",
@@ -1196,7 +1200,7 @@ var nar9GoogleStrings = {
     googleFail: "Google/el Worker no pudo generar la voz. Inténtalo otra vez; si sigue fallando, revisa los secretos y registros del Worker.",
     googleInvalidAudio: "El Worker respondió, pero su audio no se pudo leer. Se mantuvo el audio anterior; genera otra vez.",
     googleBadge: "Google", googleStaleBadge: "Google · texto cambiado", uploadBadge: "Subida personalizada",
-    googleSource: "Fuente: Google AI TTS · Puck",
+    googleSource: "Fuente: Google AI TTS · Fenrir",
     googleStale: "⚠ El texto cambió después de generar esta voz de Google, así que subtítulo y voz pueden no coincidir. Genera otra vez o borra la voz.",
     removeGoogle: "Borrar voz de Google"
   },
@@ -1213,7 +1217,7 @@ var nar9GoogleStrings = {
     googleFail: "Google/Worker 生成语音失败。请重试；若仍失败，请检查 Cloudflare Worker 的 secret 和日志。",
     googleInvalidAudio: "Worker 已回复，但音频无法读取。已保留原音频；请重新生成。",
     googleBadge: "Google", googleStaleBadge: "Google · 文本已改", uploadBadge: "自定义上传",
-    googleSource: "来源：Google AI TTS · Puck",
+    googleSource: "来源：Google AI TTS · Fenrir",
     googleStale: "⚠ 生成此 Google 语音后文本已改变，字幕与声音可能不一致。请重新生成或删除该语音。",
     removeGoogle: "删除 Google 语音"
   },
@@ -1230,7 +1234,7 @@ var nar9GoogleStrings = {
     googleFail: "Google/Workerが音声を生成できませんでした。再試行し、続く場合はCloudflareのsecretとログを確認してください。",
     googleInvalidAudio: "Workerは応答しましたが音声を読めませんでした。前の音声を保持しています。再生成してください。",
     googleBadge: "Google", googleStaleBadge: "Google · テキスト変更", uploadBadge: "カスタムアップロード",
-    googleSource: "出典: Google AI TTS · Puck",
+    googleSource: "出典: Google AI TTS · Fenrir",
     googleStale: "⚠ このGoogle音声の生成後にテキストが変わったため、字幕と声が合わない可能性があります。再生成するか音声を削除してください。",
     removeGoogle: "Google音声を削除"
   }
@@ -1378,10 +1382,11 @@ function nar9Panel(props) {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-App-Pin": pin },
         body: JSON.stringify({
-          text: text, voice: "Puck",
-          style: "Baca sebagai kreator Indonesia yang antusias dan cerewet mengikuti grafik: " +
-            "cepat, ekspresif, nyambung dari momen sebelumnya, beri tekanan di angka dan rekor, " +
-            "jeda napas singkat. Jangan terdengar seperti robot membaca grafik."
+          text: text, voice: nar9GoogleVoice,
+          style: "Suara laki-laki remaja tanggung Indonesia, natural seperti kreator TikTok, " +
+            "antusias dan cerewet mengikuti grafik. Bicara cepat sekitar 1,25 kali tempo normal, " +
+            "ekspresif, nyambung dari momen sebelumnya, tekanan di angka dan rekor, jeda napas sangat singkat. " +
+            "Jangan terdengar perempuan, jangan seperti penyiar berita, jangan robot membaca grafik."
         }),
         signal: controller ? controller.signal : undefined
       });
@@ -1415,14 +1420,14 @@ function nar9Panel(props) {
       var wav = new Blob([blob], { type: "audio/wav" });
       var duration = await nar9AudioDuration(wav);
       if (!(duration > 0)) throw googleFailure(t.googleInvalidAudio, "invalid");
-      var name = "Google AI TTS — Puck.wav";
+      var name = "Google AI TTS — Fenrir remaja.wav";
       await nar9CustomSave(props.datasetKey, clip.id, wav, name, duration, {
-        source: "google", generatedText: text
+        source: "google", generatedText: text, voice: nar9GoogleVoiceVersion
       });
       stopPreview();
       props.onCustom(clip.id, {
         blob: wav, url: URL.createObjectURL(wav), name: name, duration: duration,
-        source: "google", generatedText: text
+        source: "google", generatedText: text, voice: nar9GoogleVoiceVersion
       });
       return true;
     } catch (e) {
@@ -2784,7 +2789,7 @@ function paste9MultiplierText(ratio) {
   if (ratio >= 1.8) {
     var shown = ratio >= 10 ? String(Math.round(ratio))
       : ratio.toLocaleString("id-ID", { maximumFractionDigits: 1 });
-    return shown + " kali lipat dari awal";
+    return shown + " kali lipat";
   }
   if (ratio <= 0.55 && ratio >= 0.2) {
     return "tinggal " + ratio.toLocaleString("id-ID", { maximumFractionDigits: 1 }) +
@@ -2844,7 +2849,7 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     return best;
   }
   var targetCount = n <= 4 ? n : n <= 7 ? Math.min(n, 6)
-    : n <= 12 ? 7 : n <= 20 ? 9 : 12;
+    : n <= 12 ? 7 : n <= 20 ? 8 : 10;
   var chosen = {};
   var priority = {};
   var reasons = {};
@@ -3185,7 +3190,7 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   });
   return {
     language: "id", autoGenerated: true, template: "pertamax",
-    story: false, version: 7,
+    story: false, version: 8,
     script: clips.map(function (clip) { return clip.spokenText; }).join(" "),
     clips: clips
   };
