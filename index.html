@@ -305,9 +305,12 @@ function nar9Clips(narration, custom, typed) {
         builtinCaption: String(clip.caption),
         typedText: typedText,
         isTyped: isTyped,
-        duration: cu && cu.duration > 0 ? cu.duration
-          : isTyped ? nar9TypedDuration(typedCaption)
-          : builtinDuration,
+        duration: Math.max(
+          cu && cu.duration > 0 ? cu.duration : 0,
+          cu || isTyped
+            ? nar9TypedDuration((cu && cu.generatedText) || typedCaption || clip.caption)
+            : builtinDuration
+        ),
         builtinDuration: builtinDuration,
         audioDataUri: cu ? cu.url : (clip.audioDataUri || null),
         builtinAudioDataUri: clip.audioDataUri || null,
@@ -344,8 +347,9 @@ function nar9TypedSave(datasetKey, clipId, text) {
   } catch (e) {}
 }
 function nar9TypedDuration(text) {
-  var len = String(text || "").trim().length;
-  return Math.min(9, Math.max(1.8, len / 13 + 0.5));
+  var clean = String(text || "").trim();
+  var words = clean ? clean.split(/\s+/).length : 0;
+  return Math.min(9, Math.max(2, Math.max(words * 0.4, clean.length / 16) + 0.3));
 }
 /* --- Google Gemini TTS lewat Cloudflare Worker ---
    Endpoint publik ini tidak membawa secret apa pun. GEMINI_API_KEY hanya
@@ -412,9 +416,13 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
      lebih lama kalau lompatan tanggalnya jauh), jadi suara hampir terus
      bicara tanpa pernah bertumpuk. Grafik bergerak dari tanggal klip ini ke
      tanggal klip berikutnya selama klip ini bicara + jeda singkat itu. */
+  var dupStep = Math.max(1, span / 2000);
+  for (var d = clips.length - 2; d >= 0; d -= 1) {
+    if (clips[d].ms >= clips[d + 1].ms) clips[d].ms = clips[d + 1].ms - dupStep;
+  }
   function gapAfter(i) {
     var years = Math.max(0, (clips[i + 1].ms - clips[i].ms) / 31557600000);
-    return Math.min(0.42, Math.max(0.17, 0.15 + 0.06 * years));
+    return Math.min(0.42, Math.max(0.2, 0.18 + 0.04 * years));
   }
   var gaps = [];
   var lead = clips[0].ms > startMs
@@ -759,9 +767,10 @@ async function nar9RenderMix(opts) {
   comp.connect(ctx.destination);
   var windows = [];
   if (opts.narration && opts.timeline) {
+    var shift = 0;
     for (var i = 0; i < opts.timeline.clips.length; i += 1) {
       var clip = opts.timeline.clips[i];
-      var at = opts.offset + opts.timeline.times[i];
+      var at = opts.offset + opts.timeline.times[i] + shift;
       if (clip.isTyped) continue;
       var buffer;
       try {
@@ -783,7 +792,8 @@ async function nar9RenderMix(opts) {
       src.connect(gain);
       gain.connect(comp);
       src.start(at);
-      windows.push([at, at + clip.duration]);
+      windows.push([at, at + Math.max(clip.duration, buffer.duration)]);
+      if (buffer.duration > clip.duration) shift += buffer.duration - clip.duration;
     }
   }
   if (opts.music) {
@@ -2221,31 +2231,31 @@ function paste9TopicName(title, topicText) {
 function paste9OutroText(title, topicText) {
   var hay = (String(title || "") + " " + String(topicText || "")).toLowerCase();
   if (/\b(pertamax|pertalite|bbm|bensin|solar|lpg|gasoline|diesel|fuel)\b/.test(hay)) {
-    return "Nah, mau bahas apa lagi nih? Pertalite kah, Solar, atau LPG?";
+    return "Nah, bahas apa lagi? Pertalite, Solar, atau LPG?";
   }
   if (/\b(bitcoin|ethereum|crypto|kripto|solana|dogecoin)\b/.test(hay)) {
-    return "Nah, mau bahas apa lagi nih? Ethereum kah, Solana, atau emas?";
+    return "Nah, bahas apa lagi? Ethereum, Solana, atau emas?";
   }
   if (/\b(sawit|palm|beras|rice|gula|sugar|kopi|coffee|kakao|cocoa|karet|rubber|gandum|wheat|jagung|corn|kedelai|soybean|pangan|agri\w*)\b/.test(hay)) {
-    if (/\b(sawit|palm)\b/.test(hay)) return "Nah, mau bahas apa lagi nih? Kopi kah, kakao, atau karet?";
-    return "Nah, mau bahas apa lagi nih? Sawit kah, kopi, atau kakao?";
+    if (/\b(sawit|palm)\b/.test(hay)) return "Nah, bahas apa lagi? Kopi, kakao, atau karet?";
+    return "Nah, bahas apa lagi? Sawit, kopi, atau kakao?";
   }
   if (/\b(kurs|dolar|dollar|usd|rupiah|currency|exchange)\b|mata uang/.test(hay) &&
       !/\b(nikel|nickel|emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|coal|komoditas|commodity|metal|logam)\b|batu bara/.test(hay)) {
-    return "Nah, mau bahas apa lagi nih? Emas kah, inflasi, atau IHSG?";
+    return "Nah, bahas apa lagi? Emas, inflasi, atau IHSG?";
   }
   if (/\b(saham|ihsg|stock|index|indeks)\b/.test(hay)) {
-    return "Nah, mau bahas apa lagi nih? IHSG kah, emas, atau Bitcoin?";
+    return "Nah, bahas apa lagi? IHSG, emas, atau Bitcoin?";
   }
   if (/\b(nikel|nickel)\b/.test(hay)) {
-    return "Nah, mau bahas apa lagi nih? Sawit kah, emas, atau batu bara?";
+    return "Nah, bahas apa lagi? Sawit, emas, atau batu bara?";
   }
   if (/\b(emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|seng|zinc|logam|metal|komoditas|commodity|coal|minyak|oil)\b|batu bara/.test(hay)) {
-    if (/\b(emas|gold)\b/.test(hay)) return "Nah, mau bahas apa lagi nih? Perak kah, nikel, atau sawit?";
-    if (/\bcoal\b|batu bara/.test(hay)) return "Nah, mau bahas apa lagi nih? Nikel kah, sawit, atau emas?";
-    return "Nah, mau bahas apa lagi nih? Sawit kah, emas, atau batu bara?";
+    if (/\b(emas|gold)\b/.test(hay)) return "Nah, bahas apa lagi? Perak, nikel, atau sawit?";
+    if (/\bcoal\b|batu bara/.test(hay)) return "Nah, bahas apa lagi? Nikel, sawit, atau emas?";
+    return "Nah, bahas apa lagi? Sawit, emas, atau batu bara?";
   }
-  return "Nah, mau bahas apa lagi nih? Emas kah, sawit, atau batu bara?";
+  return "Nah, bahas apa lagi? Emas, sawit, atau batu bara?";
 }
 function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   context = context || {};
@@ -2278,49 +2288,55 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   }
   var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
   var firstVal = paste9NarrationValue(points[0].value, unitPrefix, unitSuffix);
-  var riseWords = ["Eh, naik lagi!", "Nah, mulai ngegas!", "Wih, naik nih!", "Gas terus, naik lagi!"];
-  var fallWords = ["Eh, turun nih.", "Waduh, meluncur turun.", "Nah, lagi napas dulu.", "Turun lagi nih."];
-  var riseCount = 0, fallCount = 0;
+  /* Komentar pendek (target 2-3 detik, maks ~9 kata) dan nyambung dari
+     momen sebelumnya, supaya suara tidak bertumpuk. */
+  var prevDir = 0, riseCount = 0, fallCount = 0;
   var clips = indices.map(function (idx, position) {
     var pt = points[idx];
     var val = paste9NarrationValue(pt.value, unitPrefix, unitSuffix);
     var year = pt.date.slice(0, 4);
     var caption;
+    var dir = idx === 0 ? 0 : (pt.value >= points[idx - 1].value ? 1 : -1);
     if (idx === 0) {
-      caption = "Wah, harga " + topic + " dulu cuma " + val +
-        "! Sekarang jadi berapa? Gas, kita kejar grafiknya!";
-      if (topic === "data ini") {
-        caption = "Wah, dulu cuma " + val + "! Sekarang jadi berapa? Gas, kita kejar grafiknya!";
-      }
+      caption = topic === "data ini"
+        ? "Wah, dulu cuma " + val + "! Sekarang berapa?"
+        : "Wah, " + topic + " dulu cuma " + val + "! Sekarang berapa?";
     } else if (idx === n - 1) {
       var ratio = points[0].value !== 0 ? pt.value / points[0].value : 0;
       caption = ratio >= 1.5
-        ? "Terakhir di " + val + ". Dari " + firstVal + ", jauh banget ya!"
+        ? "Terakhir " + val + ". Jauh banget dari awal!"
         : ratio > 0 && ratio <= 0.67
-          ? "Terakhir di " + val + ". Dari " + firstVal + ", turunnya kerasa banget!"
-          : "Terakhir di " + val + ". Nah, menurutmu habis ini lanjut ke mana?";
+          ? "Terakhir " + val + ". Turunnya kerasa banget!"
+          : "Terakhir " + val + ". Habis ini ke mana?";
     } else if (idx === maxIdx) {
-      caption = "Rekor tertinggi! " + val + " di " + year + ". Ini puncaknya, gila sih!";
+      caption = "Nah, rekor tertinggi! " + year + ": " + val + "!";
     } else if (idx === minIdx) {
-      caption = "Nah, titik terendahnya " + val + " di " + year + ". Dari sini makin seru.";
+      caption = "Eh, terendahnya " + year + ": " + val + ".";
     } else {
       var prevValue = points[idx - 1].value;
       var pct = prevValue !== 0 ? Math.round(Math.abs((pt.value - prevValue) / prevValue) * 100) : 0;
-      if (pt.value >= prevValue) {
-        caption = (pct >= 50 ? "Waduh, ngegas banget! " : riseWords[riseCount % riseWords.length] + " ") +
-          year + " tembus " + val + (pct >= 20 ? ", naik " + pct + "%!" : ". Grafiknya semangat banget!");
+      var turn = prevDir !== 0 && dir !== prevDir;
+      if (dir > 0) {
+        var riseLead = pct >= 50 ? ["Waduh, ngegas banget!", "Wih, melonjak tajam!", "Gaspol, naik kencang!"][riseCount % 3]
+          : turn ? "Eh, balik naik!"
+          : ["Terus naik!", "Nah, ngegas lagi!", "Masih naik nih!", "Gas, naik lagi!"][riseCount % 4];
+        caption = riseLead + " " + year + ": " + val + (pct >= 20 ? ", naik " + pct + "%!" : "!");
         riseCount += 1;
       } else {
-        caption = (pct >= 40 ? "Waduh, anjlok! " : fallWords[fallCount % fallWords.length] + " ") +
-          year + " di " + val + (pct >= 20 ? ", turun " + pct + "%." : ". Kita lihat bangkit lagi nggak.");
+        var fallLead = pct >= 40 ? ["Waduh, anjlok!", "Eh, jatuh bebas!", "Waduh, terjun nih!"][fallCount % 3]
+          : turn ? "Tapi tunggu, turun!"
+          : ["Eh, turun lagi.", "Masih meluncur turun.", "Nah, napas dulu.", "Turun lagi nih."][fallCount % 4];
+        caption = fallLead + " " + year + ": " + val + (pct >= 20 ? ", turun " + pct + "%." : ".");
         fallCount += 1;
       }
     }
-    if (pt.label && pt.label.length <= 40 && caption.indexOf(pt.label) < 0 &&
-        caption.length + pt.label.length < 145) {
+    if (dir !== 0) prevDir = dir;
+    if (pt.label && pt.label.length <= 24 &&
+        (caption + " " + pt.label).split(/\s+/).length <= 10 &&
+        caption.indexOf(pt.label) < 0) {
       caption += " " + pt.label + ".";
     }
-    caption = caption.slice(0, 160);
+    caption = caption.slice(0, 120);
     return {
       id: "paste-" + pt.date + "-" + idx, date: pt.date, caption: caption,
       durationSeconds: nar9TypedDuration(caption), autoTyped: true
