@@ -5,6 +5,11 @@
       "file": "pertamax.json",
       "slug": "pertamax",
       "title": "Harga Pertamax dari awal sampai sekarang"
+    },
+    {
+      "file": "pertalite.json",
+      "slug": "pertalite",
+      "title": "Harga Pertalite"
     }
   ],
   "schemaVersion": 1
