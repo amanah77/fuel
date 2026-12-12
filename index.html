@@ -379,7 +379,10 @@ function nar9Clips(narration, custom, typed) {
       var id = String(clip.id || clip.date);
       var cu = custom[id];
       var autoTyped = !!clip.autoTyped && !clip.audioDataUri;
-      var builtinCaption = nar9CaptionText(clip.displayCaption || clip.caption || "");
+      var rawBuiltinCaption = String(clip.displayCaption || clip.caption || "").trim();
+      var builtinCaption = clip.template
+        ? rawBuiltinCaption.slice(0, 48)
+        : nar9CaptionText(rawBuiltinCaption);
       var builtinSpoken = String(
         clip.spokenText || clip.text || clip.teks || (autoTyped ? clip.caption : "") || ""
       ).trim().slice(0, 240);
@@ -389,16 +392,22 @@ function nar9Clips(narration, custom, typed) {
       var overrideCaption = override && typeof override === "object" &&
         typeof override.caption === "string" ? override.caption : "";
       var typedText = (overrideText.trim() ? overrideText : builtinSpoken).slice(0, 240);
-      /* Klip cerita: caption mengikuti teks yang dibacakan dalam potongan
-         3-5 kata. Caption custom pengguna (yang beda dari bawaan) tetap
-         dihormati dan ikut dipecah. Klip bawaan lama (mis. Pertamax,
-         tanpa teks bacaan) caption-nya tetap utuh seperti sebelumnya. */
+      /* Klip template Pertamax: caption ringkas bawaan (reaksi + nilai,
+         maks sekitar 6 kata) tampil utuh selama klip, mengikuti momen
+         yang dibacakan. Kalau pengguna mengedit teks bacaannya, caption
+         kembali mengikuti teks baru dalam potongan 3-5 kata, kecuali
+         caption custom diisi sendiri. Klip bawaan lama (Pertamax asli)
+         caption-nya tetap utuh seperti sebelumnya. */
       var followSpeech = !!(clip.captionFollowSpeech || clip.story ||
         (narration && narration.story)) && !!typedText.trim();
       var customCaption = overrideCaption.trim() &&
         overrideCaption.trim() !== builtinCaption ? overrideCaption.trim().slice(0, 80) : "";
+      var spokenOverridden = !!overrideText.trim() &&
+        overrideText.trim() !== builtinSpoken;
+      var templateCaption = clip.template && !spokenOverridden
+        ? builtinCaption : "";
       var captionChunks = followSpeech
-        ? nar9CaptionChunks(customCaption || typedText)
+        ? nar9CaptionChunks(customCaption || templateCaption || typedText)
         : null;
       var caption = followSpeech ? captionChunks[0]
         : customCaption ? nar9CaptionText(customCaption)
@@ -429,6 +438,7 @@ function nar9Clips(narration, custom, typed) {
         captionSummary: captionChunks ? captionChunks.join(" · ") : caption,
         captionFollowSpeech: followSpeech,
         customCaption: customCaption,
+        template: clip.template || null,
         role: clip.role || null,
         hold: !!clip.hold,
         builtinCaption: builtinCaption,
@@ -551,29 +561,23 @@ function nar9Speak(text, offsetSeconds, durationSeconds, onDone) {
 function nar9Timeline(clips, startMs, endMs, baseSeconds) {
   if (!clips.length || endMs <= startMs) return null;
   var span = endMs - startMs;
-  /* Jadwal mengikuti irama cerita: kalimat mulai tepat saat dot tiba
-     di momennya, dot berhenti sebentar di momen itu (lebih lama di
-     rekor/momen besar), lalu berjalan mulus ke momen berikutnya dan
-     tiba persis saat kalimat berikutnya mulai. Jeda antar kalimat
-     cuma napas alami 0,12 detik (0,18 setelah momen besar / sebelum
-     outro), jadi tidak ada dead air dan suara tidak bertumpuk.
-     Durasi klip memakai durasi audio asli bila ada. Dataset bawaan
-     non-cerita (Pertamax) memakai pacing lamanya persis. */
-  var dupStep = Math.max(1, span / 2000);
-  for (var d = clips.length - 2; d >= 0; d -= 1) {
-    if (clips[d].ms >= clips[d + 1].ms) clips[d].ms = clips[d + 1].ms - dupStep;
-  }
-  var storyTimeline = clips.some(function (clip) { return clip.captionFollowSpeech; });
+  /* Grafik tidak pernah berhenti selama caption/suara berjalan.
+     Suara mulai saat dot mendekati momennya, dot melewati momen itu
+     sekitar 38% durasi klip sambil melambat sedikit, lalu lanjut
+     bergerak ke momen berikutnya. Interpolasi Hermite monoton dengan
+     kecepatan positif di semua titik (55% kecepatan rata-rata segmen
+     di momen, lebih cepat di antaranya) membuat progres tanggal
+     selalu naik: tidak ada plateau/hold. Klip terakhir/outro tiba di
+     ujung data tepat saat suaranya selesai. Jeda antar klip cuma
+     napas 0,14 detik (0,18 sebelum outro/setelah momen besar), dan
+     durasi memakai audio asli Google/custom bila ada, jadi suara
+     tidak bertumpuk. Timeline yang sama dipakai preview dan ekspor. */
   function gapAfter(i) {
-    if (storyTimeline) {
-      return (clips[i].hold || clips[i + 1].role === "outro") ? 0.18 : 0.12;
-    }
-    var years = Math.max(0, (clips[i + 1].ms - clips[i].ms) / 31557600000);
-    return years >= 4 ? 0.18 : 0.15;
+    return (clips[i].hold || clips[i + 1].role === "outro") ? 0.18 : 0.14;
   }
   var gaps = [];
   var lead = clips[0].ms > startMs
-    ? Math.min(0.8, Math.max(0.45, (baseSeconds || 20) * ((clips[0].ms - startMs) / span)))
+    ? Math.min(0.45, Math.max(0.2, (baseSeconds || 20) * ((clips[0].ms - startMs) / span)))
     : 0;
   var times = [lead];
   for (var i = 0; i < clips.length - 1; i += 1) {
@@ -582,41 +586,72 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
   }
   var last = clips.length - 1;
   var speechEnd = times[last] + clips[last].duration;
-  var chartEnd = clips[last].ms < endMs ? speechEnd + 0.55 : times[last];
-  var total = Math.max(speechEnd + 0.35, chartEnd);
-  var knots = [{ t: 0, ms: startMs }];
-  function addKnot(t, ms) {
-    var prev = knots[knots.length - 1];
-    if (t > prev.t + 0.001 && ms >= prev.ms) knots.push({ t: t, ms: ms });
-    else if (ms > prev.ms && t >= prev.t) knots[knots.length - 1] = { t: t, ms: ms };
+  var targets = clips.map(function (clip) {
+    return Math.min(endMs, Math.max(startMs, clip.ms));
+  });
+  if (clips[last].role === "outro" && last > 0) {
+    /* Sisakan ekor kecil sesudah klip nilai terakhir supaya dot tetap
+       bergerak selama outro dan baru tiba di ujung saat outro selesai. */
+    targets[last] = endMs;
+    targets[last - 1] = Math.min(targets[last - 1], endMs - span * 0.018);
+  } else if (targets[last] >= endMs - span * 0.001) {
+    targets[last] = endMs;
   }
+  var minStep = span * 0.0012;
+  for (var b = last - 1; b >= 0; b -= 1) {
+    targets[b] = Math.min(targets[b], targets[b + 1] - minStep);
+  }
+  targets[0] = Math.max(startMs, targets[0]);
+  for (var f = 1; f <= last; f += 1) {
+    targets[f] = Math.max(targets[f], targets[f - 1] + minStep);
+  }
+  var chartEnd = targets[last] >= endMs - 1 ? speechEnd : speechEnd + 0.55;
+  var total = Math.max(speechEnd + 0.35, chartEnd);
+  var momentTimes = clips.map(function (clip, idx) {
+    if (idx === last && targets[idx] >= endMs - 1) return speechEnd;
+    if (idx === 0 && targets[idx] <= startMs + 1) return 0;
+    return times[idx] + Math.min(0.85, Math.max(0.28, clip.duration * 0.38));
+  });
+  var knots = [{ t: 0, ms: startMs }];
   clips.forEach(function (clip, idx) {
-    addKnot(times[idx], clip.ms);
-    var next = clips[idx + 1];
-    if (next && next.ms > clip.ms) {
-      var interval = times[idx + 1] - times[idx];
-      var holdFrac = storyTimeline
-        ? (clip.hold ? 0.5 : clip.role === "opening" ? 0.42 : 0.34)
-        : 0.58;
-      var creepFrac = storyTimeline ? (clip.hold ? 0.05 : 0.1) : 0.1;
-      addKnot(times[idx] + interval * holdFrac,
-        clip.ms + (next.ms - clip.ms) * creepFrac);
-    } else if (!next && clip.ms < endMs) {
-      addKnot(times[idx] + clip.duration * 0.55,
-        clip.ms + (endMs - clip.ms) * 0.1);
-      addKnot(total, endMs);
+    var prev = knots[knots.length - 1];
+    if (momentTimes[idx] > prev.t + 0.001 && targets[idx] > prev.ms) {
+      knots.push({ t: momentTimes[idx], ms: targets[idx] });
     }
   });
-  if (knots[knots.length - 1].ms < endMs) addKnot(total, endMs);
-  function smooth(u) { return u * u * (3 - 2 * u); }
+  if (knots[knots.length - 1].ms < endMs) {
+    if (chartEnd <= knots[knots.length - 1].t + 0.001) {
+      chartEnd = knots[knots.length - 1].t + 0.35;
+      total = Math.max(total, chartEnd);
+    }
+    knots.push({ t: chartEnd, ms: endMs });
+  }
+  var secants = [];
+  for (var s = 0; s < knots.length - 1; s += 1) {
+    secants.push((knots[s + 1].ms - knots[s].ms) /
+      Math.max(0.001, knots[s + 1].t - knots[s].t));
+  }
+  knots.forEach(function (knot, idx) {
+    var base = idx === 0 ? secants[0]
+      : idx === knots.length - 1 ? secants[secants.length - 1]
+      : Math.min(secants[idx - 1], secants[idx]);
+    knot.velocity = Math.max(0.000001, base * 0.55);
+  });
+  function hermite(u, a, b) {
+    var dt = b.t - a.t;
+    var u2 = u * u, u3 = u2 * u;
+    return (2 * u3 - 3 * u2 + 1) * a.ms +
+      (u3 - 2 * u2 + u) * dt * a.velocity +
+      (-2 * u3 + 3 * u2) * b.ms +
+      (u3 - u2) * dt * b.velocity;
+  }
   function dateAt(t) {
     if (t <= 0) return startMs;
     if (t >= chartEnd) return endMs;
     var idx = 0;
     while (idx < knots.length - 2 && t >= knots[idx + 1].t) idx += 1;
     var a = knots[idx], b = knots[idx + 1];
-    if (b.ms <= a.ms) return a.ms;
-    return a.ms + (b.ms - a.ms) * smooth((t - a.t) / Math.max(0.001, b.t - a.t));
+    return hermite((t - a.t) / Math.max(0.001, b.t - a.t), a, b);
   }
   function timeAt(ms) {
     if (ms <= startMs) return 0;
@@ -624,22 +659,28 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
     for (var idx = 0; idx < knots.length - 1; idx += 1) {
       var a = knots[idx], b = knots[idx + 1];
       if (b.ms < ms || b.ms <= a.ms) continue;
-      var target = (ms - a.ms) / (b.ms - a.ms);
       var lo = 0, hi = 1;
-      for (var k = 0; k < 24; k += 1) {
+      for (var k = 0; k < 28; k += 1) {
         var mid = (lo + hi) / 2;
-        if (smooth(mid) < target) lo = mid; else hi = mid;
+        if (hermite(mid, a, b) < ms) lo = mid; else hi = mid;
       }
       return a.t + (b.t - a.t) * ((lo + hi) / 2);
     }
     return total;
   }
+  clips.forEach(function (clip, idx) {
+    clip.startTime = times[idx];
+    clip.endTime = times[idx] + clip.duration;
+    clip.momentMs = targets[idx];
+    clip.momentTime = momentTimes[idx];
+    clip.triggerMs = dateAt(times[idx]);
+  });
   function captionAt(t) {
     var idx = -1;
     for (var j = 0; j < clips.length; j += 1) if (t >= times[j]) idx = j;
     if (idx < 0) return null;
     var elapsed = t - times[idx];
-    var allowed = clips[idx].duration + (idx < last ? gaps[idx] : 0.35);
+    var allowed = clips[idx].duration + (idx < last ? gaps[idx] : 0.001);
     if (elapsed > allowed) return null;
     var clip = clips[idx];
     var chunks = clip.captionChunks && clip.captionChunks.length
@@ -666,7 +707,8 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
   }
   return {
     clips: clips, times: times, gaps: gaps, total: total, chartEnd: chartEnd,
-    speechEnd: speechEnd, knots: knots,
+    speechEnd: speechEnd, knots: knots, momentTimes: momentTimes,
+    targets: targets,
     startMs: startMs, endMs: endMs,
     dateAt: dateAt, timeAt: timeAt, captionAt: captionAt,
     captionAtMs: function (ms) { return captionAt(timeAt(ms)); }
@@ -1013,17 +1055,17 @@ async function nar9RenderMix(opts) {
 var nar9Strings = {
   id: {
     title: "Narasi & musik",
-    body: "Satu cerita nyambung mengikuti grafik: intro, perjalanan naik-turunnya, sampai outro pertanyaan. Caption besar di bawah mengikuti kata yang dibacakan (3–5 kata sekali tampil), dan musik latar pelan mengecil saat narator bicara. Ikut masuk ke ekspor video & gambar.",
+    body: "Narasi antusias template Pertamax mengikuti grafik: hook, reaksi naik-turun yang nyambung, rekor, nilai sekarang, sampai outro. Caption besar ringkas mengikuti tiap klip, grafik terus bergerak dan hanya melambat di momen penting, dan musik latar pelan mengecil saat narator bicara. Ikut masuk ke ekspor video & gambar.",
     narration: "Narasi", captions: "Caption", music: "Musik",
     play: "▶ Putar dari awal dengan narasi",
     locked: "Suara mulai setelah kamu menekan tombol putar (aturan browser). Caption tetap tampil dari awal.",
     tempo: "Mode narasi memakai tempo khusus sekitar {duration} detik supaya suara tidak bertumpuk; pilihan kecepatan berlaku saat narasi & caption mati.",
     exportAudioFail: "Browser ini tidak bisa membuat audio ekspor, jadi video tidak dibuat supaya tidak bisu. Coba Chrome/Edge terbaru ya.",
-    clips: "Klip narasi", clipsCustom: "{n} custom", clipsHint: "Ketik narasi sendiri (jadi caption + suara browser), atau upload MP3, WAV, M4A, atau OGG untuk mengganti suara klip. Prioritas suara: upload custom, lalu ketikan, lalu bawaan. Tersimpan di perangkat ini dan tetap dipakai setelah dataset diperbarui.", custom: "Custom", builtin: "Bawaan", upload: "Upload audio", preview: "▶ Dengar", stop: "■ Stop", removeCustom: "Balik bawaan", customSaved: "Audio custom tersimpan di perangkat ini.", customRemoved: "Kembali memakai suara bawaan.", uploadFail: "File itu tidak bisa dibaca sebagai audio. Coba MP3, WAV, M4A, atau OGG ya.", previewFail: "Audio tidak bisa diputar di browser ini.", seconds: "dtk", typed: "Ketikan", typedLabel: "Kalimat yang dibacakan (bagian dari cerita, suara Google/browser)", typedPlaceholder: "Ketik narasimu di sini… kosongkan untuk balik bawaan", typedListen: "▶ Dengar ketikan", typedClear: "Hapus ketikan", typedCleared: "Ketikan dihapus, kembali ke narator bawaan.", typedFail: "Suara browser tidak tersedia di browser ini.", typedNote: "Ketikan jadi caption dan dibacakan suara browser saat diputar. Di video ekspor, caption ketikan ikut terbakar, tapi suara browser tidak bisa direkam ke file — klip ketikan di ekspor hanya caption + musik. Upload MP3 sendiri kalau suaranya harus ikut ekspor.",
+    clips: "Klip narasi", clipsCustom: "{n} custom", clipsHint: "Ketik narasi sendiri (jadi caption + suara browser), atau upload MP3, WAV, M4A, atau OGG untuk mengganti suara klip. Prioritas suara: upload custom, lalu ketikan, lalu bawaan. Tersimpan di perangkat ini dan tetap dipakai setelah dataset diperbarui.", custom: "Custom", builtin: "Bawaan", upload: "Upload audio", preview: "▶ Dengar", stop: "■ Stop", removeCustom: "Balik bawaan", customSaved: "Audio custom tersimpan di perangkat ini.", customRemoved: "Kembali memakai suara bawaan.", uploadFail: "File itu tidak bisa dibaca sebagai audio. Coba MP3, WAV, M4A, atau OGG ya.", previewFail: "Audio tidak bisa diputar di browser ini.", seconds: "dtk", typed: "Ketikan", typedLabel: "Kalimat pendek yang dibacakan (suara Google/browser)", typedPlaceholder: "Ketik narasimu di sini… kosongkan untuk balik bawaan", typedListen: "▶ Dengar ketikan", typedClear: "Hapus ketikan", typedCleared: "Ketikan dihapus, kembali ke narator bawaan.", typedFail: "Suara browser tidak tersedia di browser ini.", typedNote: "Ketikan jadi caption dan dibacakan suara browser saat diputar. Di video ekspor, caption ketikan ikut terbakar, tapi suara browser tidak bisa direkam ke file — klip ketikan di ekspor hanya caption + musik. Upload MP3 sendiri kalau suaranya harus ikut ekspor.",
   },
   en: {
     title: "Narration & music",
-    body: "One connected story follows the chart: intro, the ups and downs, and an outro question. Large bottom captions follow the spoken words (3–5 words at a time), with soft background music that ducks under the voice. Included in video & image exports.",
+    body: "Enthusiastic Pertamax-style narration follows the chart: hook, connected up-and-down reactions, the record, the current value, and an outro. Short large captions follow each clip while the chart keeps moving, slowing only slightly at key moments. Included in video & image exports.",
     narration: "Narration", captions: "Captions", music: "Music",
     play: "▶ Play from the start with narration",
     locked: "Sound starts after you press play (browser rule). Captions show from the start.",
@@ -1064,10 +1106,10 @@ var nar9Strings = {
 };
 var nar9GoogleStrings = {
   id: {
-    clipsHint: "Tiap baris adalah satu kalimat dari cerita yang nyambung dengan baris sebelum dan sesudahnya. Edit pakai ikon pensil; caption otomatis mengikuti teks yang dibacakan (3–5 kata sekali tampil) kecuali kamu isi caption sendiri. Generate swara Google, dengar pakai suara browser, atau upload MP3, WAV, M4A, atau OGG. Prioritas suara: audio Google/upload custom, lalu teks browser, lalu bawaan.",
+    clipsHint: "Tiap baris adalah satu kalimat pendek antusias yang nyambung dengan momen sebelum dan sesudahnya. Edit pakai ikon pensil; caption ringkas mengikuti tiap klip, dan kalau teksnya kamu ubah caption mengikuti teks baru kecuali kamu isi caption sendiri. Generate swara Google, dengar pakai suara browser, atau upload MP3, WAV, M4A, atau OGG. Prioritas suara: audio Google/upload custom, lalu teks browser, lalu bawaan.",
     typedNote: "Klik “Generate swara Google” supaya suara Google tersimpan dan ikut video ekspor; tanpa itu, teks hanya dibacakan suara browser saat diputar dan tidak ikut ekspor. Caption tetap ikut ekspor. Kalau teks diubah setelah generate, swara Google lama ditandai berubah dan tidak diputar/diekspor sampai digenerate ulang.",
     captionLabel: "Caption layar sendiri (opsional, maks 80 karakter)",
-    captionHint: "Kosongkan supaya caption mengikuti teks yang dibacakan, tampil 3–5 kata bergantian seiring suara. Isi hanya kalau mau caption yang berbeda dari teksnya.",
+    captionHint: "Kosongkan supaya caption ringkas bawaan mengikuti klipnya. Isi hanya kalau mau caption yang berbeda.",
     googleTitle: "Google AI TTS",
     googlePinLabel: "APP_PIN Cloudflare",
     googlePinPlaceholder: "Lebokke APP_PIN…",
@@ -1103,7 +1145,7 @@ var nar9GoogleStrings = {
     googleQuota: "Kuota utawa rate limit Google lagi kena (429). Enteni sedhela utawa cek kuota/billing project API nang AI Studio, banjur pencet Generate kabeh maneh — klip sing wis dadi ora bakal digenerate ulang."
   },
   en: {
-    clipsHint: "Each row is one sentence of a connected story, flowing into the rows before and after it. Edit with the pencil icon; captions automatically follow the spoken text (3–5 words at a time) unless you write your own caption. Generate a Google voice, hear it with the browser voice, or upload MP3, WAV, M4A, or OGG. Voice priority: Google/uploaded custom audio, then typed browser voice, then built-in.",
+    clipsHint: "Each row is one short enthusiastic sentence connected to the moments before and after it. Edit with the pencil icon; the short caption follows each clip, and edited text drives its caption unless you write your own. Generate a Google voice, hear it with the browser voice, or upload MP3, WAV, M4A, or OGG. Voice priority: Google/uploaded custom audio, then typed browser voice, then built-in.",
     typedNote: "Click “Generate Google voice” to save the Google voice into the exported video; without it, the text is only read by the browser voice during playback and is not exported. Captions are still exported. If you edit text after generating, the old Google voice is marked changed and is not played/exported until regenerated.",
     captionLabel: "Your own on-screen caption (optional, max 80 characters)",
     captionHint: "Leave empty so captions follow the spoken text, showing 3–5 words at a time with the voice. Fill it only for a caption that differs from the text.",
@@ -1337,9 +1379,9 @@ function nar9Panel(props) {
         headers: { "Content-Type": "application/json", "X-App-Pin": pin },
         body: JSON.stringify({
           text: text, voice: "Puck",
-          style: "Baca sebagai kreator Indonesia yang lagi cerita santai ke temannya: " +
-            "natural, penasaran, jeda napas alami, antusias hanya di momen besar. " +
-            "Jangan berteriak, jangan terdengar seperti robot membaca grafik."
+          style: "Baca sebagai kreator Indonesia yang antusias dan cerewet mengikuti grafik: " +
+            "cepat, ekspresif, nyambung dari momen sebelumnya, beri tekanan di angka dan rekor, " +
+            "jeda napas singkat. Jangan terdengar seperti robot membaca grafik."
         }),
         signal: controller ? controller.signal : undefined
       });
@@ -2492,45 +2534,54 @@ function paste9TopicName(title, topicText) {
 }
 function paste9OutroText(title, topicText, topic) {
   var hay = (String(title || "") + " " + String(topicText || "")).toLowerCase();
-  var ask = topic && topic !== "data ini"
-    ? "Nah, menurutmu habis " + topic + ", kita bahas apa? "
-    : "Nah, menurutmu habis ini kita bahas apa? ";
+  var ask = topic && topic !== "data ini" && topic.split(/\s+/).length <= 3
+    ? "Habis " + topic + ", bahas "
+    : "Habis ini, bahas ";
   if (/\b(pertamax|pertalite|bbm|bensin|solar|lpg|gasoline|diesel|fuel)\b/.test(hay)) {
+    if (/\bpertalite\b/.test(hay) && !/\bpertamax\b/.test(hay)) {
+      return ask + "Pertamax, Solar, atau LPG?";
+    }
     return ask + "Pertalite, Solar, atau LPG?";
   }
   if (/\b(bitcoin|ethereum|crypto|kripto|solana|dogecoin)\b/.test(hay)) {
+    if (/\bethereum\b/.test(hay) && !/\bbitcoin\b/.test(hay)) {
+      return ask + "Bitcoin, Solana, atau emas?";
+    }
     return ask + "Ethereum, Solana, atau emas?";
   }
   if (/\b(sawit|palm|beras|rice|gula|sugar|kopi|coffee|kakao|cocoa|karet|rubber|gandum|wheat|jagung|corn|kedelai|soybean|pangan|agri\w*)\b/.test(hay)) {
-    if (/\b(sawit|palm)\b/.test(hay)) return ask + "Kopi, kakao, atau karet?";
-    return ask + "Sawit, kopi, atau kakao?";
+    if (/\b(sawit|palm)\b/.test(hay)) return ask + "kopi, kakao, atau karet?";
+    if (/\b(kopi|coffee)\b/.test(hay)) return ask + "sawit, kakao, atau karet?";
+    if (/\b(kakao|cocoa)\b/.test(hay)) return ask + "sawit, kopi, atau karet?";
+    return ask + "sawit, kopi, atau kakao?";
   }
   if (/\b(kurs|dolar|dollar|usd|rupiah|currency|exchange)\b|mata uang/.test(hay) &&
       !/\b(nikel|nickel|emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|coal|komoditas|commodity|metal|logam)\b|batu bara/.test(hay)) {
-    return ask + "Emas, inflasi, atau IHSG?";
+    return ask + "emas, inflasi, atau IHSG?";
   }
   if (/\b(saham|ihsg|stock|index|indeks)\b/.test(hay)) {
     return ask + "IHSG, emas, atau Bitcoin?";
   }
   if (/\b(nikel|nickel)\b/.test(hay)) {
-    return ask + "Sawit, emas, atau batu bara?";
+    return ask + "sawit, emas, atau batu bara?";
   }
   if (/\b(emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|seng|zinc|logam|metal|komoditas|commodity|coal|minyak|oil)\b|batu bara/.test(hay)) {
-    if (/\b(emas|gold)\b/.test(hay)) return ask + "Perak, nikel, atau sawit?";
-    if (/\bcoal\b|batu bara/.test(hay)) return ask + "Nikel, sawit, atau emas?";
-    return ask + "Sawit, emas, atau batu bara?";
+    if (/\b(emas|gold)\b/.test(hay)) return ask + "perak, nikel, atau sawit?";
+    if (/\bcoal\b|batu bara/.test(hay)) return ask + "nikel, sawit, atau emas?";
+    return ask + "sawit, emas, atau batu bara?";
   }
-  return ask + "Sawit, emas, atau batu bara?";
+  return ask + "sawit, emas, atau batu bara?";
 }
-/* --- Naskah cerita otomatis dari data apa pun ---
-   Bukan potongan reaksi per momen, tapi satu cerita 35-45 detik yang
-   nyambung: hook pembuka, gerakan awal, lonjakan/anjlok terbesar,
-   perjalanan tengah yang panjang, posisi terakhir, lalu outro
-   pertanyaan topik sejenis. Secara internal dipecah per kalimat untuk
-   timing/edit/generate Google, tapi dibaca berurutan tetap satu
-   cerita. Angka disebut membulat dan seperlunya (awal, rekor, akhir);
-   di tengah cukup perbandingan alami seperti "jatuh lebih dari
-   separuh". Caption mengikuti kalimatnya dalam potongan 3-5 kata. */
+/* --- Template narasi Pertamax untuk paste JSON ---
+   Pola klip bawaan Pertamax dijadikan template data apa pun:
+   hook "Dulu cuma ...! Sekarang?", reaksi naik pertama, tembus
+   ambang penting, "Eh, turun lagi...", naik lagi dengan transisi
+   nyambung, rekor paling antusias, nilai sekarang + pengali dari
+   awal, lalu outro topik sejenis. Tiap klip satu kalimat pendek
+   antusias; caption-nya frasa ringkas reaksi+nilai (maks sekitar
+   6 kata) yang tampil utuh selama klip. Momen dipilih dari data:
+   awal, akhir, rekor, lonjakan/anjlok terbesar, ambang, titik
+   lemah, kebangkitan akhir, dan ekstrem lokal yang berarti. */
 function paste9YearOf(date) {
   var year = Number(String(date || "").slice(0, 4));
   return year >= 1000 && year <= 9999 ? year : null;
@@ -2604,6 +2655,52 @@ function paste9DropPhrase(pct) {
   if (drop >= 0.25) return "turun cukup dalam, sekitar " + Math.round(drop * 100) + " persen";
   return "turun sekitar " + Math.max(1, Math.round(drop * 100)) + " persen";
 }
+function paste9TemplateValue(value, prefix, suffix) {
+  var abs = Math.abs(value);
+  var spokenSuffix = paste9SpokenSuffix(suffix);
+  var divisor = abs >= 1e12 ? 1e12 : abs >= 1e9 ? 1e9 : abs >= 1e6 ? 1e6 : 0;
+  if (!divisor) return paste9FormatValue(value, prefix, spokenSuffix);
+  var word = divisor === 1e12 ? "triliun" : divisor === 1e9 ? "miliar" : "juta";
+  var mantissa = value / divisor;
+  var decimals = Math.abs(mantissa) >= 20 ? 0 : 1;
+  var text = mantissa.toLocaleString("id-ID", {
+    minimumFractionDigits: decimals, maximumFractionDigits: decimals
+  });
+  return (prefix || "") + text + " " + word + spokenSuffix;
+}
+function paste9TemplateApprox(value, prefix, suffix) {
+  var abs = Math.abs(value);
+  var divisor = abs >= 1e12 ? 1e12 : abs >= 1e9 ? 1e9 : abs >= 1e6 ? 1e6 : 0;
+  var phrase = paste9TemplateValue(value, prefix, suffix);
+  if (!divisor || !(value > 0)) return phrase;
+  var mantissa = value / divisor;
+  var decimals = Math.abs(mantissa) >= 20 ? 0 : 1;
+  var rounded = Number(mantissa.toFixed(decimals)) * divisor;
+  if (rounded > value * 1.004) return "hampir " + phrase;
+  if (rounded < value * 0.996) return "tembus " + phrase;
+  return phrase;
+}
+function paste9MultiplierText(ratio) {
+  if (!(ratio > 0)) return "";
+  if (ratio >= 1.8) {
+    var shown = ratio >= 10 ? String(Math.round(ratio))
+      : ratio.toLocaleString("id-ID", { maximumFractionDigits: 1 });
+    return shown + " kali lipat dari awal";
+  }
+  if (ratio <= 0.55 && ratio >= 0.2) {
+    return "tinggal " + ratio.toLocaleString("id-ID", { maximumFractionDigits: 1 }) +
+      " kali dari awal";
+  }
+  if (ratio > 1.12) return "naik " + Math.round((ratio - 1) * 100) + " persen dari awal";
+  if (ratio < 0.88) return "turun " + Math.round((1 - ratio) * 100) + " persen dari awal";
+  return "hampir sama seperti awal";
+}
+function paste9MultiplierCaption(ratio) {
+  if (!(ratio > 0) || (ratio < 1.8 && (ratio > 0.55 || ratio < 0.2))) return "";
+  var shown = ratio >= 10 ? String(Math.round(ratio))
+    : ratio.toLocaleString("id-ID", { maximumFractionDigits: 1 });
+  return " " + shown + (ratio >= 1.8 ? "× LIPAT" : "× AWAL");
+}
 function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   context = context || {};
   var n = points.length;
@@ -2623,12 +2720,15 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
       if (move < bigDrop) { bigDrop = move; bigDropIdx = i; }
     }
   });
-  /* Pilih momen cerita, bukan semua titik: awal, akhir, rekor,
-     lonjakan dan anjlok terbesar, titik lemah setelah rekor,
-     kebangkitan di fase akhir, plus penanda era awal/tengah.
-     Maksimal 7 kalimat data + outro, total sekitar 35-45 detik. */
+  /* Pilih momen yang berarti, bukan semua titik: awal, akhir, rekor,
+     gerakan pertama, ambang tembus, lonjakan/anjlok terbesar, titik
+     lemah sesudah rekor, kebangkitan akhir, ekstrem lokal, dan
+     pengisi celah waktu yang terlalu panjang. */
   var startMs = Dn(points[0].date), endMs = Dn(points[n - 1].date);
   var spanMs = Math.max(1, endMs - startMs);
+  function logMove(from, to) {
+    return from > 0 && to > 0 ? Math.log(to / from) : 0;
+  }
   function nearestTime(frac) {
     var target = startMs + spanMs * frac, best = 0, bestDist = Infinity;
     points.forEach(function (pt, i) {
@@ -2637,45 +2737,141 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     });
     return best;
   }
+  var targetCount = n <= 4 ? n : n <= 7 ? Math.min(n, 6)
+    : n <= 12 ? 7 : n <= 20 ? 9 : 12;
   var chosen = {};
   var priority = {};
-  function choose(idx, prio) {
+  var reasons = {};
+  function choose(idx, reason, prio) {
     if (idx < 0 || idx >= n) return;
     chosen[idx] = true;
+    if (reason && !reasons[idx]) reasons[idx] = reason;
     if (prio) priority[idx] = true;
   }
+  function chosenCount() { return Object.keys(chosen).length; }
   if (n <= 7) {
-    points.forEach(function (pt, i) { choose(i, i === 0 || i === n - 1 || i === maxIdx); });
+    points.forEach(function (pt, i) {
+      choose(i, i === 0 ? "opening" : i === n - 1 ? "final" : i === maxIdx ? "peak" : "middle",
+        i === 0 || i === n - 1 || i === maxIdx);
+    });
   } else {
-    choose(0, true); choose(n - 1, true); choose(maxIdx, true);
-    if (minIdx > 0 && minIdx < n - 1) choose(minIdx, false);
-    if (bigJump > 0.18) choose(bigJumpIdx, false);
-    if (bigDrop < -0.18) choose(bigDropIdx, true);
-    choose(nearestTime(0.18), false);
-    choose(nearestTime(0.55), false);
+    choose(0, "opening", true);
+    choose(n - 1, "final", true);
+    choose(maxIdx, "peak", true);
+    var firstMoveIdx = -1;
+    for (var fm = 1; fm < n - 1; fm += 1) {
+      if (Math.abs(logMove(points[0].value, points[fm].value)) >= 0.22) {
+        firstMoveIdx = fm;
+        break;
+      }
+    }
+    choose(firstMoveIdx >= 0 ? firstMoveIdx : nearestTime(0.18), "early", false);
+    if (points[maxIdx].value > points[0].value * 1.6 && points[0].value > 0) {
+      var thresholdValue = Math.min(points[maxIdx].value * 0.45, points[0].value * 2);
+      for (var th = 1; th < n - 1; th += 1) {
+        if (points[th].value >= thresholdValue) {
+          choose(th, "breakthrough", false);
+          break;
+        }
+      }
+    }
+    if (bigJump > 0.25) choose(bigJumpIdx, "jump", false);
+    if (bigDrop < -0.25) choose(bigDropIdx, "drop", true);
+    /* Level tepat sebelum rekor meledak adalah momen tembus yang
+       enak dikomentari, misalnya Rp282 juta sebelum rekor 2007. */
+    if (maxIdx > 1 && points[maxIdx - 1].value > 0 &&
+        points[maxIdx].value / points[maxIdx - 1].value >= 1.6 &&
+        points[maxIdx - 1].value >= points[0].value * 1.5) {
+      choose(maxIdx - 1, "breakthrough", false);
+    }
     var troughIdx = -1;
     for (var ti = maxIdx + 1; ti < n - 1; ti += 1) {
       if (troughIdx < 0 || points[ti].value < points[troughIdx].value) troughIdx = ti;
     }
     if (troughIdx > 0 && points[troughIdx].value < points[maxIdx].value * 0.8) {
-      choose(troughIdx, false);
+      choose(troughIdx, "trough", false);
     }
+    var lateStart = troughIdx > 0 ? troughIdx + 1 : Math.floor(n * 0.6);
     var lateIdx = -1;
-    for (var li = Math.floor(n * 0.6); li < n - 1; li += 1) {
+    for (var li = lateStart; li < n - 1; li += 1) {
       if (lateIdx < 0 || points[li].value > points[lateIdx].value) lateIdx = li;
     }
-    if (lateIdx > 0 && (points[lateIdx].value > points[n - 1].value * 1.08 ||
-        points[lateIdx].value > points[Math.floor(n * 0.6)].value * 1.15)) {
-      choose(lateIdx, false);
+    if (lateIdx > 0 && troughIdx > 0 &&
+        points[lateIdx].value > points[troughIdx].value * 1.25) {
+      choose(lateIdx, "rebound", false);
+    } else if (lateIdx > 0 && points[lateIdx].value > points[n - 1].value * 1.12) {
+      choose(lateIdx, "late", false);
     }
-    while (Object.keys(chosen).length > 7) {
+    if (minIdx > 0 && minIdx < n - 1 &&
+        (points[minIdx].value < points[0].value * 0.8 || minIdx === troughIdx)) {
+      choose(minIdx, "trough", false);
+    }
+    /* Anjlok sesudah puncak akhir juga dikomentari, bukan langsung
+       loncat ke nilai sekarang. */
+    if (lateIdx > 0 && lateIdx < n - 2) {
+      var lateTroughIdx = -1;
+      for (var lt = lateIdx + 1; lt < n - 1; lt += 1) {
+        if (lateTroughIdx < 0 || points[lt].value < points[lateTroughIdx].value) {
+          lateTroughIdx = lt;
+        }
+      }
+      if (lateTroughIdx > 0 &&
+          points[lateTroughIdx].value < points[lateIdx].value * 0.85) {
+        choose(lateTroughIdx, "drop", false);
+      }
+    }
+    var extrema = [];
+    for (var ex = 1; ex < n - 1; ex += 1) {
+      var v = points[ex].value, pv = points[ex - 1].value, nv = points[ex + 1].value;
+      var isPeak = v >= pv && v >= nv && (v > pv || v > nv);
+      var isTrough = v <= pv && v <= nv && (v < pv || v < nv);
+      if (!isPeak && !isTrough) continue;
+      extrema.push({
+        idx: ex,
+        /* Prominensi dua sisi: puncak kecil sebelum anjlok besar
+           tidak ikut terpilih hanya karena sisi turunnya besar. */
+        score: Math.min(Math.abs(logMove(pv, v)), Math.abs(logMove(v, nv)))
+      });
+    }
+    extrema.sort(function (a, b) { return b.score - a.score; });
+    extrema.forEach(function (cand) {
+      if (chosenCount() >= targetCount || cand.score < 0.12) return;
+      var separated = Object.keys(chosen).map(Number).every(function (idx) {
+        return Math.abs(Dn(points[cand.idx].date) - Dn(points[idx].date)) >= spanMs * 0.018 ||
+          Math.abs(cand.idx - idx) >= 2;
+      });
+      if (separated) choose(cand.idx, "turn", false);
+    });
+    while (chosenCount() < targetCount) {
+      var sorted = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
+      var gapFrom = -1, gapTo = -1, gapFrac = 0;
+      for (var g = 0; g < sorted.length - 1; g += 1) {
+        var frac = (Dn(points[sorted[g + 1]].date) - Dn(points[sorted[g]].date)) / spanMs;
+        if (frac > gapFrac) { gapFrac = frac; gapFrom = sorted[g]; gapTo = sorted[g + 1]; }
+      }
+      if (gapFrom < 0 || gapFrac < 0.11 || gapTo - gapFrom < 2) break;
+      var fillIdx = -1, fillScore = -1;
+      for (var fi = gapFrom + 1; fi < gapTo; fi += 1) {
+        var timeFrac = (Dn(points[fi].date) - Dn(points[gapFrom].date)) /
+          Math.max(1, Dn(points[gapTo].date) - Dn(points[gapFrom].date));
+        var expected = points[gapFrom].value > 0 && points[gapTo].value > 0
+          ? Math.exp(Math.log(points[gapFrom].value) +
+              logMove(points[gapFrom].value, points[gapTo].value) * timeFrac)
+          : points[gapFrom].value;
+        var deviation = Math.abs(logMove(expected, points[fi].value));
+        var score = deviation + Math.min(timeFrac, 1 - timeFrac) * 0.05;
+        if (score > fillScore) { fillScore = score; fillIdx = fi; }
+      }
+      if (fillIdx < 0) break;
+      choose(fillIdx, "anchor", false);
+    }
+    while (chosenCount() > targetCount + 1) {
       var idxs = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
       var removeIdx = -1, removeScore = Infinity;
       idxs.forEach(function (idx, pos) {
         if (priority[idx] || pos === 0 || pos === idxs.length - 1) return;
-        var prev = points[idxs[pos - 1]].value, next = points[idxs[pos + 1]].value;
-        var score = Math.abs(Math.log(Math.abs(points[idx].value / (prev || 1)) || 1)) +
-          Math.abs(Math.log(Math.abs(next / (points[idx].value || 1)) || 1));
+        var score = Math.abs(logMove(points[idxs[pos - 1]].value, points[idx].value)) +
+          Math.abs(logMove(points[idx].value, points[idxs[pos + 1]].value));
         if (score < removeScore) { removeScore = score; removeIdx = idx; }
       });
       if (removeIdx < 0) break;
@@ -2684,131 +2880,147 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   }
   var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
   var spanYears = Math.round(spanMs / 31557600000);
+  var shortSuffix = String(unitSuffix || "").charAt(0) === "/" ? "" : unitSuffix;
+  var prevDirection = 0;
   var clips = indices.map(function (idx, pos) {
     var pt = points[idx];
-    var prevIdx = pos > 0 ? indices[pos - 1] : -1;
-    var prev = prevIdx >= 0 ? points[prevIdx] : null;
+    var prev = pos > 0 ? points[indices[pos - 1]] : null;
     var year = paste9YearOf(pt.date);
-    var yearsFromPrev = prev && year && paste9YearOf(prev.date)
-      ? year - paste9YearOf(prev.date) : 0;
     var pct = prev && prev.value !== 0
       ? (pt.value - prev.value) / Math.abs(prev.value) : 0;
+    var direction = pct > 0.04 ? 1 : pct < -0.04 ? -1 : 0;
     var ratioStart = points[0].value > 0 && pt.value > 0
       ? pt.value / points[0].value : 0;
-    var val = paste9StoryValue(pt.value, unitPrefix, unitSuffix);
-    /* Satuan per-... sudah disebut di pembuka dan penutup, jadi di
-       tengah cukup angkanya saja biar kalimatnya ringkas. */
-    var valShort = paste9StoryValue(pt.value, unitPrefix,
-      String(unitSuffix || "").charAt(0) === "/" ? "" : unitSuffix);
-    var approxVal = paste9ApproxWord(pt.value) + valShort;
-    var role, spoken;
+    /* Satuan per-... disebut di hook dan penutup; di tengah cukup
+       nilai ringkasnya, persis caption Pertamax. */
+    var valFull = paste9TemplateValue(pt.value, unitPrefix, unitSuffix);
+    var valShort = paste9TemplateValue(pt.value, unitPrefix, shortSuffix);
+    var approxShort = paste9TemplateApprox(pt.value, unitPrefix, shortSuffix);
+    var role, spoken, caption;
     if (pos === 0) {
       role = "opening";
-      var openingSubject = topic !== "data ini"
-        ? (isPrice ? "harga " + topic : topic)
-        : subject;
-      spoken = (spanYears >= 3 && year
-          ? "Balik ke " + year + ", " + openingSubject + " masih " +
-            paste9OpeningValue(pt.value, unitPrefix, unitSuffix) + "."
-          : "Di awal, " + openingSubject + " masih " +
-            paste9OpeningValue(pt.value, unitPrefix, unitSuffix) + ".") +
-        (spanYears >= 3 ? " Sekarang jadi berapa?"
-          : " Di akhir jadi berapa?");
+      var topicPhrase = topic !== "data ini" && topic.split(/\s+/).length <= 3
+        ? topic + " " : "";
+      var cheapStart = points[maxIdx].value > pt.value * 1.15 ||
+        points[n - 1].value >= pt.value;
+      spoken = cheapStart
+        ? "Dulu " + topicPhrase + "cuma " + valFull + "! Sekarang?"
+        : "Dulu " + topicPhrase + "di " + valFull + "! Sekarang?";
+      caption = cheapStart
+        ? "DULU CUMA " + valShort + "! SEKARANG?"
+        : "DULU " + valShort + "! SEKARANG?";
     } else if (pos === indices.length - 1) {
       role = "final";
+      var ratioText = paste9MultiplierText(ratioStart);
       if (idx === maxIdx) {
-        spoken = "Sekarang justru posisinya di titik tertingginya, sekitar " + val + "." +
-          (ratioStart >= 1.5
-            ? " " + paste9RatioPhrase(ratioStart).replace(/^./, function (ch) {
-                return ch.toUpperCase();
-              }) + " dari awal, lho."
-            : " Jauh juga perjalanan dari awalnya, ya.");
+        spoken = "Sekarang rekor baru, " + valFull +
+          (ratioText ? ", " + ratioText : "") + "!";
+        caption = "REKOR BARU! " + valShort + paste9MultiplierCaption(ratioStart);
       } else if (idx === minIdx) {
-        spoken = "Sekarang posisinya justru di titik terendahnya, sekitar " + val +
-          ", turun jauh dari awal.";
+        spoken = "Sekarang titik terendah, " + valFull +
+          (ratioText ? ", " + ratioText : "") + "!";
+        caption = "TITIK TERENDAH! " + valShort;
       } else {
-        spoken = "Sekarang posisinya di sekitar " + val + ", " +
-          (ratioStart >= 1.5 ? "masih " + paste9RatioPhrase(ratioStart) + " dari awal"
-            : ratioStart > 0 && ratioStart <= 0.67 ? "turun cukup jauh dari awal"
-            : "nggak jauh dari posisi awalnya") + ".";
+        spoken = "Sekarang " + valFull + (ratioText ? ", " + ratioText : "") + "!";
+        caption = "SEKARANG " + valShort +
+          (paste9MultiplierCaption(ratioStart) || "!");
       }
     } else if (idx === maxIdx) {
       role = "peak";
-      spoken = pct >= 0.3
-        ? "Lalu" + (year ? " di " + year : "") + ", tiba-tiba meledak sampai " +
-          approxVal + ". Itu rekor tertingginya sampai sekarang."
-        : "Lalu" + (year ? " di " + year : "") + ", " + subject +
-          " menyentuh rekor tertingginya, " + approxVal + ".";
-    } else if (idx === bigDropIdx && pct <= -0.2) {
-      role = "drop";
-      spoken = prevIdx === maxIdx
-        ? "Tapi rekor itu nggak bertahan lama. " +
-          (yearsFromPrev === 1 ? "Setahun" : yearsFromPrev > 1 ? yearsFromPrev + " tahun" : "Nggak lama") +
-          " kemudian, " + subject + " " + paste9DropPhrase(pct) + "."
-        : "Tapi setelah itu berbalik turun. " +
-          (year ? "Di " + year + ", " : "") + subject + " " + paste9DropPhrase(pct) + ".";
-    } else if (idx === minIdx || (pos > 1 && prevIdx === maxIdx && pct < 0) ||
-        (pos >= 3 && pct <= -0.15 && yearsFromPrev >= 3)) {
+      var recordValue = approxShort.indexOf("hampir ") === 0
+        ? "hampir menyentuh " + valShort : valShort;
+      var recordStrong = pt.value >= points[0].value * 1.35 || pct >= 0.3;
+      spoken = recordStrong
+        ? (prevDirection < 0 || pos > 2 ? "Tapi tunggu, " : "Wah, ") +
+          (spanYears >= 3 && year ? year + " " : "") +
+          "meledak ke " + recordValue + "!"
+        : "Sempat sentuh rekor di " + valShort + "!";
+      caption = recordStrong ? "REKOR BARU! " + valShort : "REKOR! " + valShort;
+    } else if (idx === minIdx && direction < 0) {
       role = "trough";
-      spoken = yearsFromPrev >= 4
-        ? "Sesudah itu bertahun-tahun naik turun, sampai akhirnya melemah lagi ke kisaran " + valShort + "."
-        : "Setelah itu " + subject + " terus melemah, sampai ke kisaran " + valShort +
-          (year ? " di " + year : "") + ".";
-      if (idx === minIdx) spoken += " Itu titik terendahnya.";
-    } else if (pct >= 0.18 && pos >= indices.length - 3 && prevIdx > maxIdx) {
-      role = "rebound";
-      spoken = "Eh, ternyata belum selesai. " +
-        (year ? "Di " + year + " " : "") + "naik lagi sampai " + approxVal + "." +
-        (pt.value < points[maxIdx].value * 0.72 ? " Masih di bawah rekor lamanya, sih." : "");
-    } else if (pos === 1) {
-      role = "early";
-      spoken = pct > 0.05
-        ? "Dari situ naik " + (pct >= 0.5 && yearsFromPrev < 4 ? "cukup cepat" : "pelan-pelan") +
-          ", sampai " + approxVal + (year ? " di " + year : "") + "."
-        : pct < -0.05
-          ? "Dari situ justru melemah, turun ke kisaran " + valShort +
-            (year ? " di " + year : "") + "."
-          : "Dari situ geraknya masih tenang, posisinya nggak jauh dari awal.";
+      spoken = "Eh, meluncur sampai titik terendah di " + valShort + "!";
+      caption = "TITIK TERENDAH! " + valShort;
+    } else if (direction > 0) {
+      if (reasons[idx] === "breakthrough") {
+        role = "breakthrough";
+        spoken = approxShort.indexOf("tembus ") === 0
+          ? (prevDirection < 0 ? "Naik lagi… " : "Wah, ") + approxShort + "!"
+          : approxShort.indexOf("hampir ") === 0
+            ? (prevDirection < 0 ? "Naik lagi… hampir tembus " : "Wah, hampir tembus ") + valShort + "!"
+            : (prevDirection < 0 ? "Naik lagi… tembus " : "Wah, tembus ") + valShort + "!";
+        caption = "TEMBUS " + valShort + "!";
+      } else if (prevDirection < 0) {
+        role = "rebound";
+        spoken = (pct >= 0.35 ? "Tapi tunggu, naik lagi sampai " : "Naik lagi sampai ") +
+          approxShort + "!";
+        caption = "NAIK LAGI! " + valShort;
+      } else if (pct <= 0.18) {
+        role = pos === 1 ? "early" : "rise";
+        spoken = "Naik tipis ke " + valShort + "!";
+        caption = "NAIK TIPIS " + valShort;
+      } else {
+        role = pos === 1 ? "early" : "rise";
+        spoken = (pos === 1 || pos % 2 === 1
+          ? "Naik terus… sampai " : "Belum berhenti, naik sampai ") + approxShort + "!";
+        caption = "NAIK TERUS! " + valShort;
+      }
+    } else if (direction < 0) {
+      role = "drop";
+      if (pct <= -0.35) {
+        spoken = "Eh, anjlok ke " + valShort + "!";
+        caption = "EH, ANJLOK! " + valShort;
+      } else if (pos === 1) {
+        spoken = "Eh, malah turun ke " + valShort + "!";
+        caption = "EH, TURUN! " + valShort;
+      } else if (prevDirection > 0) {
+        spoken = pct <= -0.12
+          ? "Eh, turun lagi ke " + valShort + "!"
+          : "Turun tipis ke " + valShort + "!";
+        caption = pct <= -0.12
+          ? "EH, TURUN LAGI! " + valShort
+          : "TURUN TIPIS " + valShort;
+      } else if (pct <= -0.12) {
+        spoken = "Turun terus… sampai " + valShort + "!";
+        caption = "TURUN TERUS! " + valShort;
+      } else {
+        spoken = "Turun tipis ke " + valShort + "!";
+        caption = "TURUN TIPIS " + valShort;
+      }
     } else {
-      role = "middle";
-      spoken = pct >= 0.18
-        ? (pos % 2 === 0
-            ? "Di tengah jalan, " + subject + " sempat naik lagi cukup tajam, sampai kisaran " + valShort + "."
-            : "Naiknya lanjut lagi, sampai kisaran " + valShort + ".")
-        : pct > 0.05
-          ? "Di tengah jalan, " + subject + " naik pelan-pelan lagi" +
-            (prevIdx > maxIdx ? ", tapi belum sampai rekor sebelumnya." : ".")
-          : pct < -0.05
-            ? (pos % 2 === 0
-                ? "Setelah itu geraknya melambat, dan " + subject + " turun pelan-pelan"
-                : "Geraknya makin pelan, dan " + subject + " terus turun") +
-              (yearsFromPrev >= 3 ? " selama beberapa tahun." : ".")
-            : "Di fase ini " + subject + " relatif tenang, nggak banyak berubah dari sebelumnya.";
+      role = "flat";
+      spoken = "Masih santai di " + valShort + "…";
+      caption = "MASIH SANTAI " + valShort;
     }
-    var hold = role === "peak" || role === "final" || role === "drop" ||
-      role === "rebound" || role === "opening";
+    var hold = role === "opening" || role === "peak" || role === "final" ||
+      pct <= -0.35 || (role === "rebound" && pct >= 0.35);
+    if (direction) prevDirection = direction;
     return {
       id: "paste-" + pt.date + "-" + idx, date: pt.date,
-      caption: nar9CaptionChunks(spoken)[0],
-      displayCaption: nar9CaptionChunks(spoken)[0],
+      caption: caption, displayCaption: caption,
       spokenText: spoken, role: role, hold: hold,
-      captionFollowSpeech: true, story: true,
+      template: "pertamax",
+      captionFollowSpeech: true, story: false,
       durationSeconds: nar9TypedDuration(spoken),
       autoTyped: true, autoGenerated: true
     };
   });
   var outro = paste9OutroText(title, context.topicText, topic);
+  var outroCaption = topic !== "data ini" && topic.split(/\s+/).length <= 2 &&
+      topic.length <= 16
+    ? "HABIS " + topic.toUpperCase() + ", BAHAS APA?"
+    : "LANJUT BAHAS APA LAGI?";
   clips.push({
     id: "paste-outro-" + points[n - 1].date, date: points[n - 1].date,
-    caption: nar9CaptionChunks(outro)[0],
-    displayCaption: nar9CaptionChunks(outro)[0],
+    caption: outroCaption, displayCaption: outroCaption,
     spokenText: outro, role: "outro", hold: false,
-    captionFollowSpeech: true, story: true,
+    template: "pertamax",
+    captionFollowSpeech: true, story: false,
     durationSeconds: nar9TypedDuration(outro),
     autoTyped: true, autoGenerated: true
   });
   return {
-    language: "id", autoGenerated: true, story: true, version: 3,
+    language: "id", autoGenerated: true, template: "pertamax",
+    story: false, version: 4,
     script: clips.map(function (clip) { return clip.spokenText; }).join(" "),
     clips: clips
   };
@@ -3120,7 +3332,7 @@ function pasteDatasetPanel(props) {
       c.jsx("h2", { style: { fontSize: "1.05rem", fontWeight: 800 }, children: "Paste JSON dataset" }),
       c.jsx("p", {
         className: "mt-0.5 text-sm leading-snug text-[var(--dim)]",
-        children: "Paste JSON apa pun (atau CSV/TSV dari Excel) di sini — array datanya dicari otomatis, misalnya prices berisi year/month/usd_per_ton/idr_per_ton. Grafik langsung dibuat lengkap dengan narasi cerita yang nyambung dari intro sampai outro, caption mengikuti suara, lalu tersimpan di browser ini."
+        children: "Paste JSON apa pun (atau CSV/TSV dari Excel) di sini — array datanya dicari otomatis, misalnya prices berisi year/month/usd_per_ton/idr_per_ton. Grafik langsung dibuat lengkap dengan narasi antusias template Pertamax yang nyambung dari hook sampai outro, caption ringkas mengikuti tiap klip, lalu tersimpan di browser ini."
       }),
       c.jsx("label", { htmlFor: "paste-json-dataset", style: Object.assign({}, labelStyle, { marginTop: 12 }), children: "Data JSON / CSV" }),
       c.jsx("textarea", {
@@ -3220,8 +3432,8 @@ function pasteDatasetPanel(props) {
 }
 
 
-function Gg(){let[standalonePage,setStandalonePage]=k.useState(()=>window.location.hash==="#standalone");k.useEffect(()=>{let f=()=>setStandalonePage(window.location.hash==="#standalone");return window.addEventListener("hashchange",f),()=>window.removeEventListener("hashchange",f)},[]);let e=vi(),[t,a]=k.useState(null),[n,i]=k.useState(""),[l,r]=k.useState(!1),[o,s]=k.useState("single"),[u,f]=k.useState(null),[g,d]=k.useState(!1),[v,x]=k.useState(null),[C,E]=k.useState(""),[h,m]=k.useState(!1),[p,w]=k.useState(0),[A,B]=k.useState(!1),[N,R]=k.useState(1),[U,Y]=k.useState("portrait"),[J,tt]=k.useState(!1),[at,fi]=k.useState(0),[narOn,setNarOn]=k.useState(!0),[capOn,setCapOn]=k.useState(!0),[musOn,setMusOn]=k.useState(!0),[narUnlocked,setNarUnlocked]=k.useState(!1),[narCustom9,setNarCustom9]=k.useState({}),[narCustomFor9,setNarCustomFor9]=k.useState(null),[narTyped9,setNarTyped9]=k.useState({}),[narTypedFor9,setNarTypedFor9]=k.useState(null),St=k.useRef(null),xt=k.useRef(null),En=k.useRef(null),narRef=k.useRef(null),Xe=Vo({queryKey:["datasets"],queryFn:()=>bt.listDatasets({})}),Ut=Xe.data?.datasets??[],Ce=t!==null&&Ut.some((T)=>T.id===t)?t:(Ut.find((T)=>T.sourceKey==="pertamax-ron92-2000-2026")??Ut[0])?.id??null,Pt=Vo({queryKey:["dataset",Ce],queryFn:()=>bt.getDataset({id:Ce??0}),enabled:Ce!==null}),O=Pt.data?.dataset??null,q=k.useMemo(()=>Pt.data?.points??[],[Pt.data]),ee=q[0],me=q[q.length-1],ge=ee?Dn(ee.date):0,Ke=me?Dn(me.date):0,_e=Math.max(Ke-ge,0),je=q.length>=2&&_e>0,ba=k.useMemo(()=>Z4(q),[q]),narKey9=O?.sourceKey??(O?"local-dataset-"+O.id:null),narData9=narKey9?nar9ByKey[narKey9]||(O?.pasteNarration?.autoGenerated&&q.length>=2?paste9AutoNarration(q,O.unitPrefix||"",O.unitSuffix||"",{title:O.title,topicText:O.title}):O?.pasteNarration)||null:null,hasNar9=!!narData9,narTimeline9=k.useMemo(()=>hasNar9?nar9Timeline(nar9Clips(narData9,narCustomFor9===narKey9?narCustom9:{},narTypedFor9===narKey9?narTyped9:{}),ge,Ke,Math.min(ba/1000,20)):null,[hasNar9,narData9,narCustom9,narCustomFor9,narTyped9,narTypedFor9,narKey9,ge,Ke,ba]),narActive9=!!narTimeline9&&(narOn||capOn),narAudio9=!!narTimeline9&&(narOn||musOn),narSt=narRef.current??(narRef.current={audio:null,ctx:null,musicGain:null,musicTimer:null,musicOn:!1,bar:0,nextBar:0,played:new Set(),lastP:0,currentId:null,wasPlaying:!1,tts:!1}),ut=Ut.find((T)=>T.id===Ce)??null,Ya=k.useMemo(()=>O?Mg(O):ut?Mg(ut):{language:"id",currency:"idr",rate:18000},[O?.displayLanguage,O?.displayCurrency,O?.usdToIdrRate,ut?.displayLanguage,ut?.displayCurrency,ut?.usdToIdrRate]),ie=k.useMemo(()=>Y4(O??ut??{unitPrefix:"",unitSuffix:""},Ya),[O?.unitPrefix,O?.unitSuffix,ut?.unitPrefix,ut?.unitSuffix,Ya.language,Ya.currency,Ya.rate]),M=ie.lang,ya=k.useRef(null),Sa=O?.logoUrl||O?.defaultLogoUrl||null;k.useEffect(()=>{if(ya.current=null,!Sa)return;let T=new Image;T.onload=()=>{ya.current=T},T.src=Sa},[Sa]);let logoReady=async()=>{if(!Sa)return null;if(ya.current)return ya.current;try{let T=new Image;T.src=Sa;await T.decode();ya.current=T;return T}catch{return ya.current}};let Ze=()=>{e.invalidateQueries({queryKey:["datasets"]}),e.invalidateQueries({queryKey:["dataset"]})},z=(T)=>i(T instanceof Error?T.message:b(M,"genericFail")),Ga=kt({mutationFn:(T)=>{let j=Qg(T.initialData);return bt.createDataset({title:T.title.trim(),unitPrefix:T.unitPrefix.trim(),unitSuffix:T.unitSuffix,description:T.description.trim(),sourceNote:T.sourceNote.trim(),enteredBy:"manual",points:j.points})},onSuccess:(T,j)=>{a(T.id),r(!1),i(T.pointCount>0?b(M,"datasetCreated",{title:j.title.trim(),n:T.pointCount}):b(M,"datasetCreatedEmpty",{title:j.title.trim()}))},onError:z,onSettled:Ze}),Xa=kt({mutationFn:(T)=>bt.updateDataset({id:Ce??0,title:T.title.trim(),unitPrefix:T.unitPrefix.trim(),unitSuffix:T.unitSuffix,description:T.description.trim(),sourceNote:T.sourceNote.trim()}),onSuccess:()=>i(b(M,"settingsSaved")),onError:z,onSettled:Ze}),xa=kt({mutationFn:()=>bt.deleteDataset({id:Ce??0}),onSuccess:()=>{a(null),d(!1),i(b(M,"datasetDeleted"))},onError:z,onSettled:Ze}),Ka=kt({mutationFn:async(T)=>u?await bt.updatePoint({id:u.id,...T}):await bt.upsertPoints({datasetId:Ce??0,enteredBy:"manual",mode:"append",points:[T]}),onSuccess:(T,j)=>{i(b(M,u?"pointUpdated":"pointAdded",{date:et(j.date,M)})),f(null)},onError:z,onSettled:Ze}),Za=kt({mutationFn:({pts:T,mode:j})=>bt.upsertPoints({datasetId:Ce??0,enteredBy:"import",mode:j,points:T}),onSuccess:(T)=>i(b(M,"importedNotice",{saved:T.saved,total:T.pointCount})),onError:z,onSettled:Ze}),wt=kt({mutationFn:(T)=>bt.deletePoint({id:T}),onSuccess:()=>{x(null),i(b(M,"pointDeleted"))},onError:z,onSettled:Ze}),K=kt({mutationFn:()=>bt.seedPertamaxDataset({}),onSuccess:(T)=>{a(T.id),i(T.created?b(M,"pertamaxLoaded",{n:T.pointCount}):b(M,"pertamaxExists"))},onError:z,onSettled:Ze}),De=kt({mutationFn:(T)=>bt.setDatasetLogo({id:Ce??0,...T}),onSuccess:()=>i(b(M,"logoSet")),onError:z,onSettled:Ze}),Fa=kt({mutationFn:()=>bt.clearDatasetLogo({id:Ce??0}),onSuccess:()=>i(b(M,"logoRemoved")),onError:z,onSettled:Ze}),An=kt({mutationFn:({id:T,settings:j})=>bt.updateNumberSettings({id:T,...j}),onError:z,onSettled:Ze}),Nn=k.useRef(null),{mutate:On}=An,Lu=k.useCallback((T,j)=>{if(Ce===null)return;let Ee=Ce;if(e.setQueryData(["dataset",Ee],(ne)=>ne?{...ne,dataset:{...ne.dataset,...T}}:ne),Nn.current!==null)window.clearTimeout(Nn.current),Nn.current=null;if(j)On({id:Ee,settings:T});else Nn.current=window.setTimeout(()=>{Nn.current=null,On({id:Ee,settings:T})},500)},[Ce,e,On]),b0=kt({mutationFn:({id:T,settings:j})=>bt.updateDisplaySettings({id:T,displayLanguage:j.language,displayCurrency:j.currency,usdToIdrRate:j.rate}),onError:z,onSettled:Ze}),S=k.useRef(null),{mutate:L}=b0,we=k.useCallback((T,j)=>{if(Ce===null)return;let Ee=Ce;if(e.setQueryData(["dataset",Ee],(ne)=>ne?{...ne,dataset:{...ne.dataset,displayLanguage:T.language,displayCurrency:T.currency,usdToIdrRate:T.rate}}:ne),S.current!==null)window.clearTimeout(S.current),S.current=null;if(j)L({id:Ee,settings:T});else S.current=window.setTimeout(()=>{S.current=null,L({id:Ee,settings:T})},500)},[Ce,e,L]),Tt=async(T)=>{if(!T)return;try{let j=await createImageBitmap(T),Ee=256,ne=document.createElement("canvas");ne.width=256,ne.height=256;let ze=ne.getContext("2d");if(!ze)throw Error("no-ctx");let Ia=Math.min(j.width,j.height);ze.drawImage(j,(j.width-Ia)/2,(j.height-Ia)/2,Ia,Ia,0,0,256,256),j.close();let ir=await new Promise((Pg)=>ne.toBlob(Pg,"image/png"));if(!ir)throw Error("no-blob");let Fg=new Uint8Array(await ir.arrayBuffer());De.mutate({dataBase64:Gp(Fg),mimeType:"image/png"})}catch{i(b(M,"logoUnreadable"))}};k.useEffect(()=>{if(!O||q.length===0)return;if(En.current===O.id)return;En.current=O.id,nar9StopAll(narSt),narSt.played.clear(),narSt.lastP=ge,w(ge);let T=window.matchMedia("(prefers-reduced-motion: reduce)").matches;B(!T&&je),f(null),d(!1),m(!1),E("")},[O?.id,q.length]),k.useEffect(()=>{if(q.length>0&&(p<ge||p>Ke))w(Math.min(Math.max(p,ge),Ke))},[q.length,p,ge,Ke]),k.useEffect(()=>{if(!A||!je)return;let T=0,j=null,Ee=(ne)=>{if(j===null)j=ne;let ze=Math.min(ne-j,100);j=ne,w((Ia)=>{let ir=narActive9?narTimeline9.dateAt(narTimeline9.timeAt(Ia)+ze/1000):Ia+ze/ba*N*_e;if(ir>=Ke)return B(!1),Ke;return ir}),T=requestAnimationFrame(Ee)};return T=requestAnimationFrame(Ee),()=>cancelAnimationFrame(T)},[A,je,ba,N,_e,Ke,narActive9,narTimeline9]);k.useEffect(()=>{if(!narTimeline9){narSt.lastP=p;return}if(A)narSt.wasPlaying=!0;if(!narUnlocked||J){narSt.lastP=p;return}if(musOn&&(A||(p>=Ke&&narSt.currentId)))nar9StartMusic(narSt);if(narOn&&(A||(p>=Ke&&narSt.wasPlaying))){for(let clip of narTimeline9.clips){if(clip.ms<=p&&clip.ms>=narSt.lastP-1&&!narSt.played.has(clip.id)){narSt.played.add(clip.id);nar9PlayClip(narSt,clip,0,()=>{if(narSt.lastP>=Ke-1){narSt.wasPlaying=!1;nar9FadeStopMusic(narSt)}});}}}narSt.lastP=p;},[p,A,narTimeline9,narOn,musOn,narUnlocked,Ke,J]);k.useEffect(()=>{let alive=!0;setNarTyped9(narKey9&&hasNar9?nar9TypedLoad(narKey9):{});setNarTypedFor9(narKey9);if(!narKey9||!hasNar9){setNarCustom9({});setNarCustomFor9(narKey9);return}nar9CustomLoad(narKey9).then((m)=>{if(alive){setNarCustom9(m);setNarCustomFor9(narKey9)}}).catch(()=>{if(alive){setNarCustom9({});setNarCustomFor9(narKey9)}});return()=>{alive=!1}},[narKey9,hasNar9]);let wa=q.length>0?di(q,p):0,_t=k.useMemo(()=>O?F4(O):{numberMode:"auto",numberThresholdPercent:30,numberMinHoldSeconds:0.8,captionSeconds:3,showChangeBadge:!0,forceRefreshMonths:12},[O?.numberMode,O?.numberThresholdPercent,O?.numberMinHoldSeconds,O?.captionSeconds,O?.showChangeBadge,O?.forceRefreshMonths]),Ta=narActive9?narTimeline9.total:ba/N/1000,Ma=k.useMemo(()=>J4(q,_t,Ta),[q,Ta,_t.numberMode,_t.numberThresholdPercent,_t.numberMinHoldSeconds,_t.forceRefreshMonths]),Pa=Ma.effectiveMode==="live"?null:Bg(Ma.anchors,p),zn=Pa?Pa.value:wa,Ao=Pa?Pa.ms:p,Ja=O&&_t.showChangeBadge?Lg(Pa??liveBadgeAnchor9(q,p),Ma.effectiveMode,ie):null,Rn=Mo(zn,ie),ar=k.useMemo(()=>q.some((T)=>Mo(T.value,ie).number.length>9),[q,ie]),Hu=k.useMemo(()=>Hg(q),[q]),$a=qg(q,Hu,p),nr=Ta>0?_t.captionSeconds/Ta*_e:_e,narCap9=narActive9&&capOn?narTimeline9.captionAtMs(p):null,Wa=k.useMemo(()=>q.reduce((T,j)=>T===void 0||j.value>T.value?j:T,void 0),[q]),mi=k.useMemo(()=>q.filter((T)=>T.label!==""),[q]),narUnlock9=()=>{nar9EnsureCtx(narSt);if(!narUnlocked)setNarUnlocked(!0);if(narTimeline9&&A){if(musOn)nar9StartMusic(narSt);if(narOn&&!narSt.currentId){let cap=narTimeline9.captionAtMs(p);if(cap&&!narSt.played.has(cap.clip.id)){narSt.played.add(cap.clip.id);nar9PlayClip(narSt,cap.clip,cap.elapsed,()=>{if(narSt.lastP>=Ke-1){narSt.wasPlaying=!1;nar9FadeStopMusic(narSt)}})}}}} ,narRestart9=()=>{if(!je||J)return;nar9EnsureCtx(narSt);setNarUnlocked(!0);nar9StopClip(narSt);narSt.played.clear();narSt.lastP=ge;narSt.wasPlaying=!0;if(narTimeline9&&musOn)nar9StartMusic(narSt);w(ge);B(!0)},hi=()=>{if(!je||J)return;if(A){B(!1);if(narSt.tts)nar9StopClip(narSt);else if(narSt.audio)narSt.audio.pause();if(narSt.ctx)narSt.ctx.suspend().catch(()=>{});return}nar9EnsureCtx(narSt);setNarUnlocked(!0);if(p>=Ke){nar9StopClip(narSt);narSt.played.clear();narSt.lastP=ge;w(ge)}else if(narSt.audio&&narSt.currentId&&narOn)narSt.audio.play().catch(()=>{});else if(narTimeline9&&narOn&&!narSt.currentId){let cap=narTimeline9.captionAtMs(p);if(cap){narSt.played.add(cap.clip.id);nar9PlayClip(narSt,cap.clip,cap.elapsed,()=>{if(narSt.lastP>=Ke-1){narSt.wasPlaying=!1;nar9FadeStopMusic(narSt)}})}}if(narTimeline9&&musOn)nar9StartMusic(narSt);B(!0)},pi=(T)=>{nar9EnsureCtx(narSt);setNarUnlocked(!0);nar9StopClip(narSt);if(narTimeline9){narSt.played=new Set(narTimeline9.clips.filter((cl)=>cl.ms<T-1).map((cl)=>cl.id));narSt.lastP=T;narSt.wasPlaying=!0}if(w(T),je)B(!0);if(narTimeline9&&musOn)nar9StartMusic(narSt);xt.current?.scrollIntoView({behavior:"smooth",block:"start"})},No=()=>{if(!O)return;let T=["tanggal,nilai,label,catatan,dimasukkan_oleh",...q.map((ze)=>[ze.date,String(ze.value),Ug(ze.label),Ug(ze.note),Tg(ze.enteredBy,M)].join(","))],j=new Blob([T.join(`
-`)],{type:"text/csv;charset=utf-8"}),Ee=URL.createObjectURL(j),ne=document.createElement("a");ne.href=Ee,ne.download=`${O.title.toLowerCase().replace(/[^a-z0-9]+/g,"-")}.csv`,ne.click(),URL.revokeObjectURL(Ee)},Ca=()=>`${(O?.title??"animasi-data").toLowerCase().replace(/[^a-z0-9]+/g,"-")}-portrait-720x1280`,Fi=()=>{let T=document.createElement("canvas");return T.width=Cn,T.height=Il,T},Oo=async()=>{if(!O||q.length===0)return;try{await document.fonts.ready}catch{}let T=Fi(),j=T.getContext("2d");if(!j){i(b(M,"pngFail"));return}W4(j,O,q,p,Ag(),await logoReady(),Ma,_t,nr,ie),narCap9&&nar9DrawCaption(j,narCap9),T.toBlob((Ee)=>{if(!Ee){i(b(M,"pngFail"));return}zg(Ee,`${Ca()}.png`),i(b(M,"pngDone"))},"image/png")},Qe=async()=>{if(!O||!je||J)return;try{await document.fonts.ready}catch{}let T=Yg(O,q,Ag(),await logoReady(),Ma,_t,nr,ie);if(!T){i(b(M,"videoFail"));return}nar9StopAll(narSt);let j=Fi(),holdStart9=Math.round(0.35*Rt),animSec9=narActive9?narTimeline9.total:ba/N/1000,Ee=Math.max(2,Math.round(animSec9*Rt)),holdEnd9=narActive9?Math.round(0.45*Rt):Math.round(Math.min(3,Math.max(1.2,_t.numberMinHoldSeconds))*Rt),totalSec9=(holdStart9+Ee+holdEnd9)/Rt,audioBuffer9=null;if(narAudio9){try{audioBuffer9=await nar9RenderMix({duration:totalSec9,offset:holdStart9/Rt,timeline:narTimeline9,narration:narOn,music:musOn})}catch{audioBuffer9=null}if(!audioBuffer9){i(nar9Text(M).exportAudioFail);return}}let scene9={draw:(ctx,ms,frame)=>{T.draw(ctx,ms);if(narActive9&&capOn)nar9DrawCaption(ctx,narTimeline9.captionAt(frame/Rt-holdStart9/Rt))}},ne={canvas:j,scene:scene9,t0:ge,span:_e,holdStartFrames:holdStart9,animFrames:Ee,holdEndFrames:holdEnd9,control:{cancelled:!1},onProgress:(ze)=>fi(ze),audioBuffer:audioBuffer9,dateAtFrame:narActive9?(f)=>narTimeline9.dateAt((f-holdStart9)/Rt):null};St.current=ne.control,tt(!0),fi(0),B(!1),w(ge),i("");try{let ze=null;try{let Ia=await I4(ne);if(Ia)ze={blob:Ia,ext:"mp4"}}catch{ze=null}if(!ze&&!ne.control.cancelled)ze=await eS(ne);if(ne.control.cancelled){i(b(M,"videoCancelled"));return}if(!ze){i(narAudio9?nar9Text(M).exportAudioFail:b(M,"videoUnsupported"));return}zg(ze.blob,`${Ca()}.${ze.ext}`),w(Ke),i(b(M,"videoDone",{ext:ze.ext.toUpperCase(),fps:Rt,seconds:Math.round(v0(ne)/Rt)}))}catch{i(b(M,"videoFail"))}finally{St.current=null,tt(!1),fi(0)}},ct=k.useMemo(()=>[...q].reverse().filter((T)=>C.trim()===""||T.date.includes(C.trim())||T.label.toLowerCase().includes(C.trim().toLowerCase())),[q,C]),Jt=h?ct:ct.slice(0,60);k.useEffect(()=>{let f=()=>{if(narTimeline9)narUnlock9()};window.addEventListener("pointerdown",f);return()=>window.removeEventListener("pointerdown",f)},[narTimeline9,narOn,musOn,A,p,narUnlocked,Ke]);if(standalonePage)return c.jsx("div",{className:"min-h-screen bg-[var(--bg)] text-[var(--text)]",children:c.jsxs("main",{className:"mx-auto w-full max-w-[760px] px-4 pt-6 pb-10 sm:px-6",children:[c.jsx("a",{href:"#",className:"inline-flex min-h-11 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 font-semibold",children:b(M,"backToMain")}),c.jsx(wg,{lang:M,onImported:()=>{a(null),e.invalidateQueries({queryKey:["datasets"]}),e.invalidateQueries({queryKey:["dataset"]})}})]})});return c.jsxs("div",{className:"min-h-screen bg-[var(--bg)] text-[var(--text)]",children:[c.jsx(Yp,{backgroundColor:"var(--bg)"}),c.jsxs("main",{className:`mx-auto w-full max-w-[1060px] px-4 pt-6 pb-10 sm:px-6 ${O&&!l?"studio-main":""} ${U==="lebar"?"studio-wide":""}`,children:[Xe.isPending?c.jsx("p",{className:"py-16 text-center text-[var(--dim)]",children:b(M,"loadingData")}):Xe.isError?c.jsxs("div",{className:"py-16 text-center",children:[c.jsx("p",{className:"font-semibold",children:b(M,"loadError")}),c.jsx("button",{type:"button",onClick:()=>void Xe.refetch(),className:"mt-4 min-h-11 rounded-full bg-[var(--accent-bright)] px-5 font-bold text-[var(--on-accent)]",children:b(M,"retry")})]}):Ut.length===0&&!l?c.jsxs(c.Fragment,{children:[c.jsx("div",{className:"h-[7px] w-16 rounded-full bg-[#ffc400]","aria-hidden":!0}),c.jsx("h1",{className:"mt-3 text-[clamp(1.55rem,4.5vw,2.4rem)] leading-[1.12] font-bold tracking-[-0.01em]",children:b(M,"heroTitle")}),c.jsx("p",{className:"mt-1.5 max-w-[62ch] leading-relaxed text-[var(--dim)]",children:b(M,"heroBody")}),c.jsxs("div",{className:"mt-6 flex flex-wrap gap-3",children:[c.jsx("button",{type:"button",onClick:()=>r(!0),className:"min-h-12 rounded-full bg-[var(--accent-bright)] px-6 font-bold text-[var(--on-accent)] shadow-[0_8px_20px_rgba(247,147,26,0.4)]",children:b(M,"createDatasetBtn")}),c.jsx("button",{type:"button",disabled:K.isPending,onClick:()=>K.mutate(),className:"min-h-12 rounded-full border border-[var(--border)] bg-[var(--surface)] px-6 font-semibold disabled:opacity-50",children:K.isPending?b(M,"loadingPertamax"):b(M,"loadPertamax")})]}),n&&c.jsx("p",{role:"status",className:"mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 font-semibold",children:n})]}):c.jsxs(c.Fragment,{children:[c.jsxs("div",{className:"flex flex-wrap items-center gap-2","aria-label":b(M,"selectDatasetLabel"),children:[Ut.map((T)=>c.jsx("button",{type:"button","aria-pressed":T.id===Ce,onClick:()=>{a(T.id),r(!1)},className:`min-h-10 rounded-full border px-4 text-sm font-semibold ${T.id===Ce&&!l?"border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]":"border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"}`,children:Do(T.title,M)},T.id)),c.jsx("button",{type:"button","aria-pressed":l,onClick:()=>r(!l),className:`min-h-10 rounded-full border px-4 text-sm font-bold ${l?"border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]":"border-dashed border-[var(--border)] text-[var(--dim)]"}`,children:b(M,"newDataset")})]}),l?c.jsxs("section",{className:"mt-6 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] sm:p-6",children:[c.jsx("h1",{className:"text-2xl font-bold tracking-[-0.01em]",children:b(M,"newDatasetTitle")}),c.jsx("p",{className:"mt-1 mb-5 max-w-[62ch] leading-relaxed text-[var(--dim)]",children:b(M,"newDatasetBody")}),c.jsx(Rg,{initial:{title:"",unitPrefix:"",unitSuffix:"",description:"",sourceNote:"",initialData:""},submitText:b(M,"createDatasetSubmit"),lang:M,pending:Ga.isPending,withInitialData:!0,onSubmit:(T)=>Ga.mutate(T),onCancel:Ut.length>0?()=>r(!1):void 0})]}):O?c.jsxs(c.Fragment,{children:[U==="lebar"&&c.jsxs(c.Fragment,{children:[c.jsx("div",{className:"mt-6 h-[7px] w-full rounded-full bg-[#ffc400]","aria-hidden":!0}),c.jsx("h1",{className:"mt-3 text-[clamp(1.35rem,4vw,2.1rem)] leading-[1.15] font-bold tracking-[-0.01em]",children:f0(O.title,M)}),O.description&&c.jsx("p",{className:"mt-1.5 max-w-[62ch] leading-relaxed text-[var(--dim)]",children:K4(O,ie)})]}),c.jsx("div",{className:U==="portrait"?"studio-stage-wrap mx-auto mt-5 w-full max-w-[430px] scroll-mt-4":"studio-stage-wrap mt-5 scroll-mt-4 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 pt-5 pb-4 shadow-[var(--shadow)] sm:px-5",children:q.length===0?c.jsxs("div",{className:`py-10 text-center ${U==="portrait"?"rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 shadow-[var(--shadow)]":""}`,children:[c.jsx("p",{className:"text-lg font-bold",children:b(M,"emptyDatasetTitle")}),c.jsx("p",{className:"mx-auto mt-1 max-w-[46ch] leading-relaxed text-[var(--dim)]",children:b(M,"emptyDatasetBody")})]}):c.jsxs(c.Fragment,{children:[c.jsxs("div",{ref:xt,style:{position:"relative"},className:U==="portrait"?"flex aspect-[9/16] flex-col overflow-hidden rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-5 pt-5 pb-4 shadow-[var(--shadow)]":"",children:[U==="portrait"&&c.jsxs(c.Fragment,{children:[c.jsx("div",{className:"h-[7px] w-full rounded-full bg-[#ffc400]","aria-hidden":!0}),c.jsx("h1",{className:"mt-2.5 line-clamp-2 text-[1.28rem] leading-[1.18] font-bold tracking-[-0.01em]",children:f0(O.title,M)})]}),c.jsxs("div",{className:U==="portrait"?"mt-3 flex flex-col items-start":"flex flex-wrap items-end gap-x-6 gap-y-2",children:[c.jsxs("div",{className:`font-mono leading-none font-bold tracking-[-0.03em] whitespace-nowrap ${U==="portrait"?ar?"text-[clamp(1.9rem,9.5vw,2.7rem)]":"text-[clamp(2.3rem,12vw,3.4rem)]":ar?"text-[clamp(2.1rem,7.5vw,3.8rem)]":"text-[clamp(2.5rem,9vw,4.6rem)]"}`,children:[Rn.prefix&&c.jsx("span",{className:"mr-[0.06em] align-[0.35em] text-[0.55em] text-[var(--accent)]",children:Rn.prefix}),Rn.number,Rn.suffix&&c.jsx("span",{className:"ml-[0.08em] text-[0.4em] font-semibold text-[var(--dim)]",children:Rn.suffix})]}),c.jsxs("div",{className:"min-w-0",children:[c.jsxs("div",{style:{minHeight:U==="portrait"?"1.9rem":"1.75rem"},className:`flex items-center gap-x-2.5 ${U==="portrait"?"mt-2":""}`,children:[c.jsx("span",{style:{fontSize:U==="portrait"?"clamp(1.35rem,6.5vw,1.6rem)":"clamp(1.2rem,5.8vw,1.45rem)",lineHeight:1.15,flex:"none"},className:"font-mono font-bold whitespace-nowrap",children:Ou(Ao,M)}),(_t.showChangeBadge||Ja)&&c.jsx("span",{"aria-hidden":!Ja,style:{visibility:Ja?"visible":"hidden",minWidth:"min(10em,32vw)",textAlign:"center",flex:"none"},className:`rounded-full px-2.5 py-0.5 text-[0.82rem] font-bold whitespace-nowrap text-[var(--surface)] ${Ja&&Ja.up?"bg-[var(--good)]":"bg-[var(--bad)]"}`,children:Ja?Ja.text:"\u25b2 \u2014"})]}),!je&&c.jsx("div",{className:"mt-0.5 max-w-[44ch] text-[0.92rem] leading-snug text-[var(--dim)]",children:b(M,"needTwoPoints")})]}),ee&&c.jsxs("div",{className:U==="portrait"?"mt-2.5 w-full":"w-full text-right sm:ml-auto sm:w-auto sm:min-w-[320px] sm:flex-1",children:[c.jsxs("div",{className:`flex flex-wrap items-baseline gap-x-2 gap-y-1 ${U==="portrait"?"":"justify-end"}`,children:[c.jsx("span",{className:"font-mono text-[1.35rem] font-bold text-[var(--accent)]",children:ee.value>0&&zn>0?zu(zn/ee.value,M):ee.value!==0?Ru(zn/ee.value-1,M):ft(zn-ee.value,ie)}),c.jsx("span",{className:"text-[0.95rem] font-semibold text-[var(--dim)]",children:b(M,"fromInitial")})]}),$a&&c.jsxs("div",{className:`mt-1 grid w-full grid-cols-[46%_54%] font-mono text-[clamp(0.75rem,3.15vw,0.92rem)] font-bold tracking-[-0.04em] ${U==="portrait"?"":"ml-auto max-w-[460px]"}`,children:[c.jsxs("span",{className:"min-w-0 text-left whitespace-nowrap text-[var(--good)]",children:["ATH ",ft($a.ath,ie)]}),c.jsxs("span",{className:"min-w-0 text-left whitespace-nowrap text-[var(--bad)]",children:["ATL (",$a.atlYear,") ",ft($a.atl,ie)]})]}),c.jsx("div",{className:"mt-2 h-[7px] w-full rounded-full bg-[#ffc400]","aria-hidden":!0})]})]}),c.jsx($4,{dataset:O,points:q,t:p,portrait:U==="portrait",captionWindowMs:nr,disp:ie}),narCap9&&c.jsx("div",{role:"status","aria-live":"polite",style:{position:"absolute",left:12,right:12,bottom:U==="portrait"?78:14,zIndex:5,pointerEvents:"none",textAlign:"center",fontWeight:800,lineHeight:1.15,letterSpacing:"0.01em",borderRadius:18,padding:"12px 14px",fontSize:narCap9.hook?"clamp(1.55rem,8.4vw,2.35rem)":"clamp(1.3rem,6.8vw,1.95rem)",background:narCap9.hook?"#ffc400":"rgba(12,12,14,0.94)",color:narCap9.hook?"#14161a":"#ffffff",border:narCap9.hook?"3px solid #14161a":"3px solid #ffc400",boxShadow:"0 10px 28px rgba(0,0,0,0.38)",transform:narCap9.hook?"scale(1.03)":"scale(1)",transition:"transform 0.25s ease-out"},children:narCap9.clip.caption}),U==="portrait"&&ee&&me&&c.jsxs("div",{className:"mt-auto pt-2",children:[c.jsxs("div",{className:"text-[0.98rem] font-bold",children:[et(ee.date,M)," – ",et(me.date,M)]}),c.jsx("div",{className:"mt-2 h-[5px] overflow-hidden rounded-full bg-[var(--border)]",role:"progressbar","aria-label":b(M,"progressAria"),"aria-valuemin":0,"aria-valuemax":100,"aria-valuenow":_e>0?Math.round((p-ge)/_e*100):0,children:c.jsx("div",{className:"h-full w-full origin-left rounded-full bg-[var(--accent-bright)] will-change-transform",style:{transform:`scaleX(${_e>0?Math.min(1,Math.max(0,(p-ge)/_e)):0})`}})})]})]}),c.jsxs("div",{className:"mt-3 flex flex-wrap items-center gap-x-3.5 gap-y-2.5",children:[c.jsx("button",{type:"button",onClick:hi,disabled:!je||J,"aria-label":b(M,A?"pauseAnim":"playAnim"),className:"grid h-14 w-14 flex-none place-items-center rounded-full bg-[var(--accent-bright)] text-[var(--on-accent)] shadow-[0_8px_20px_rgba(247,147,26,0.4)] transition-transform active:scale-95 disabled:opacity-40",children:A?c.jsx("svg",{viewBox:"0 0 24 24",className:"h-6 w-6 fill-current","aria-hidden":!0,children:c.jsx("path",{d:"M6 4h4v16H6zM14 4h4v16h-4z"})}):c.jsx("svg",{viewBox:"0 0 24 24",className:"h-6 w-6 fill-current","aria-hidden":!0,children:c.jsx("path",{d:"M7 4.5v15l13-7.5z"})})}),c.jsx("button",{type:"button",disabled:!je||J,"aria-label":b(M,"restartAnim"),onClick:()=>narRestart9(),className:"grid h-11 w-11 flex-none place-items-center rounded-full border border-[var(--border)] text-[var(--dim)] disabled:opacity-40",children:c.jsxs("svg",{viewBox:"0 0 24 24",className:"h-[19px] w-[19px] fill-none stroke-current stroke-2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[c.jsx("path",{d:"M3 12a9 9 0 1 0 3-6.7"}),c.jsx("path",{d:"M3 4v5h5"})]})}),c.jsx("input",{type:"range",min:0,max:1e4,value:_e>0?Math.round((p-ge)/_e*1e4):0,disabled:!je||J,"aria-label":b(M,"scrubAria"),className:"h-9 min-w-[160px] flex-1 accent-[var(--accent-bright)]",onChange:(T)=>{let v=ge+Number(T.target.value)/1e4*_e;B(!1);nar9StopClip(narSt);if(narSt.ctx)narSt.ctx.suspend().catch(()=>{});if(narTimeline9){narSt.played=new Set(narTimeline9.clips.filter((cl)=>cl.ms<v-1).map((cl)=>cl.id));narSt.lastP=v;narSt.wasPlaying=!1}w(v)}}),c.jsx(er,{label:b(M,"speedLabel"),value:String(N),options:[{value:"0.5",text:`${Wl(0.5,M)}×`},{value:"1",text:"1×"},{value:"2",text:"2×"},{value:"4",text:"4×"}],onChange:(T)=>R(Number(T))}),c.jsx(er,{label:b(M,"formatLabel"),value:U,options:[{value:"lebar",text:b(M,"wideFormat")},{value:"portrait",text:b(M,"portraitFormat")}],onChange:(T)=>{if(!J)Y(T)}})]}),c.jsx(pasteDatasetPanel,{disabled:J,onGenerate:async(T)=>{let j=await bt.createDataset({title:T.title,unitPrefix:T.unitPrefix,unitSuffix:T.unitSuffix,description:T.description,sourceNote:T.sourceNote,enteredBy:"paste",points:T.points});await bt.setDatasetNarration({id:j.id,narration:T.narration});a(j.id);r(!1);i(b(M,"datasetCreated",{title:T.title,n:j.pointCount}));Ze();return j}}),hasNar9&&narTimeline9&&c.jsx(nar9Panel,{lang:M,timeline:narTimeline9,narOn:narOn,capOn:capOn,musOn:musOn,disabled:J,canPlay:je,unlocked:narUnlocked,datasetKey:narKey9,onToggleNar:()=>{let v=!narOn;setNarOn(v);if(!v)nar9StopClip(narSt)},onToggleCap:()=>setCapOn(!capOn),onToggleMus:()=>{let v=!musOn;setMusOn(v);if(!v)nar9StopMusic(narSt);else if(narUnlocked&&A)nar9StartMusic(narSt)},onRestart:()=>narRestart9(),onPreview:()=>{nar9StopClip(narSt);B(!1);if(narSt.ctx)narSt.ctx.suspend().catch(()=>{})},onCustom:(clipId,entry)=>{nar9StopClip(narSt);setNarCustomFor9(narKey9);setNarCustom9((prev)=>{let n={...prev};if(entry)n[clipId]=entry;else delete n[clipId];return n})},onTyped:(clipId,text)=>{nar9StopClip(narSt);nar9TypedSave(narKey9,clipId,text);setNarTypedFor9(narKey9);setNarTyped9((prev)=>{let n={...prev};if(text)n[clipId]=text;else delete n[clipId];return n})}}),c.jsx(rS,{settings:Ya,disp:ie,datasetId:O.id,disabled:J,onChange:we}),c.jsx(iS,{settings:_t,plan:Ma,animSeconds:Ta,speed:narActive9?1:N,disabled:J,onChange:Lu,lang:M}),c.jsxs("div",{className:"mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5",children:[(O.logoUrl||O.defaultLogoUrl)?c.jsx("img",{src:O.logoUrl||O.defaultLogoUrl,alt:b(M,"logoAlt"),className:"h-11 w-11 flex-none rounded-full object-cover ring-2 ring-[var(--border)]"}):c.jsx("span",{className:"grid h-11 w-11 flex-none place-items-center rounded-full bg-[var(--chip)]","aria-hidden":!0,children:c.jsx("span",{className:"h-4 w-4 rounded-full bg-[var(--accent-bright)] ring-4 ring-[var(--accent-bright)]/25"})}),c.jsxs("div",{className:"min-w-[180px] flex-1",children:[c.jsx("div",{className:"font-bold",children:b(M,"logoTitle")}),c.jsx("p",{className:"text-sm leading-snug text-[var(--dim)]",children:b(M,"logoBody")})]}),c.jsxs("label",{className:"inline-flex min-h-11 cursor-pointer items-center rounded-full bg-[var(--accent-bright)] px-4 font-bold text-[var(--on-accent)]",children:[De.isPending?b(M,"uploading"):(O.logoUrl||O.defaultLogoUrl)?b(M,"changeLogo"):b(M,"uploadLogo"),c.jsx("input",{type:"file",accept:"image/png,image/jpeg,image/webp,image/gif","aria-label":b(M,"uploadLogoAria"),className:"sr-only",disabled:De.isPending||J,onChange:(T)=>{Tt(T.target.files?.[0]),T.target.value=""}})]}),O.logoUrl&&c.jsx("button",{type:"button",disabled:Fa.isPending||J,onClick:()=>Fa.mutate(),className:"min-h-11 rounded-full border border-[var(--border)] px-4 font-semibold text-[var(--dim)] disabled:opacity-50",children:b(M,"removeLogo")})]}),U==="portrait"&&c.jsxs("div",{className:"mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsxs("div",{className:"flex flex-wrap gap-2.5",children:[c.jsx("button",{type:"button",disabled:!je||J,onClick:()=>void Qe(),className:"min-h-12 flex-1 rounded-full bg-[var(--accent-bright)] px-5 font-bold whitespace-nowrap text-[var(--on-accent)] shadow-[0_8px_20px_rgba(247,147,26,0.4)] disabled:opacity-50",children:J?b(M,"exporting",{pct:Math.round(at*100)}):b(M,"exportVideo")}),c.jsx("button",{type:"button",disabled:J,onClick:()=>void Oo(),className:"min-h-12 rounded-full border border-[var(--border)] px-5 font-semibold whitespace-nowrap disabled:opacity-50",children:b(M,"downloadFrame")}),J&&c.jsx("button",{type:"button",onClick:()=>{if(St.current)St.current.cancelled=!0},className:"min-h-12 rounded-full border border-[var(--bad)] px-5 font-semibold whitespace-nowrap text-[var(--bad)]",children:b(M,"cancelExport")})]}),J?c.jsx("div",{className:"mt-3 h-2 overflow-hidden rounded-full bg-[var(--border)]",role:"progressbar","aria-label":b(M,"exportProgressAria"),"aria-valuemin":0,"aria-valuemax":100,"aria-valuenow":Math.round(at*100),children:c.jsx("div",{className:"h-full rounded-full bg-[var(--accent-bright)] transition-[width] duration-200",style:{width:`${at*100}%`}})}):c.jsx("p",{className:"mt-2.5 text-sm leading-relaxed text-[var(--dim)]",children:b(M,"exportHint",{duration:Math.round(narActive9?narTimeline9.total+narTimeline9.clips[narTimeline9.clips.length-1].duration+1.1:ba/N/1000),speed:Wl(narActive9?1:N,M)})})]})]})}),n&&c.jsx("p",{role:"status",className:"mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 font-semibold",children:n}),ee&&me&&Wa&&c.jsxs("div",{className:"mt-4 grid gap-3 sm:grid-cols-3",children:[c.jsxs("div",{className:"rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsx("div",{className:"text-[0.8rem] font-semibold tracking-[0.05em] text-[var(--dim)] uppercase",children:b(M,"initialValue")}),c.jsx("div",{className:"mt-1.5 font-mono text-[clamp(1.3rem,3.4vw,1.65rem)] font-bold tracking-[-0.02em]",children:ft(ee.value,ie)}),c.jsx("div",{className:"mt-1 text-sm text-[var(--dim)]",children:et(ee.date,M)})]}),c.jsxs("div",{className:"rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsx("div",{className:"text-[0.8rem] font-semibold tracking-[0.05em] text-[var(--dim)] uppercase",children:b(M,"peakValue")}),c.jsx("div",{className:"mt-1.5 font-mono text-[clamp(1.3rem,3.4vw,1.65rem)] font-bold tracking-[-0.02em]",children:ft(Wa.value,ie)}),c.jsxs("div",{className:"mt-1 text-sm text-[var(--dim)]",children:[et(Wa.date,M),Wa.label?` · ${Co(Wa.label,ie)}`:""]})]}),c.jsxs("div",{className:"rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsx("div",{className:"text-[0.8rem] font-semibold tracking-[0.05em] text-[var(--dim)] uppercase",children:b(M,"lastValue")}),c.jsx("div",{className:"mt-1.5 font-mono text-[clamp(1.3rem,3.4vw,1.65rem)] font-bold tracking-[-0.02em]",children:ft(me.value,ie)}),c.jsxs("div",{className:"mt-1 text-sm text-[var(--dim)]",children:[et(me.date,M),ee.value!==0&&c.jsxs(c.Fragment,{children:[" · ",c.jsx("span",{className:me.value>=ee.value?"font-semibold text-[var(--good)]":"font-semibold text-[var(--bad)]",children:ee.value>0&&me.value/ee.value>=10?zu(me.value/ee.value,M):Ru(me.value/ee.value-1,M)})," ",b(M,"fromStartShort")]})]})]})]}),mi.length>0&&c.jsxs("section",{className:"mt-8",children:[c.jsx("h2",{className:"text-xl font-bold tracking-[-0.01em]",children:b(M,"momentsTitle")}),c.jsx("p",{className:"mt-1 mb-3.5 max-w-[68ch] leading-relaxed text-[var(--dim)]",children:b(M,"momentsBody")}),c.jsx("div",{className:"flex flex-wrap gap-2",children:mi.map((T)=>{let j=p>=Dn(T.date);return c.jsxs("button",{type:"button",onClick:()=>pi(Dn(T.date)),className:`inline-flex min-h-10 items-baseline gap-2 rounded-full border bg-[var(--surface)] px-3.5 text-sm font-semibold ${j?"border-[var(--accent)] text-[var(--accent)]":"border-[var(--border)]"}`,children:[Co(T.label,ie),c.jsx("small",{className:"font-mono font-medium text-[var(--dim)]",children:et(T.date,M)})]},T.id)})})]}),c.jsxs("section",{className:"mt-10 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] sm:p-6",children:[c.jsx("h2",{className:"text-xl font-bold tracking-[-0.01em]",children:b(M,"inputTitle")}),c.jsx("p",{className:"mt-1 mb-4 max-w-[68ch] leading-relaxed text-[var(--dim)]",children:b(M,"inputBody",{title:Do(O.title,M)})}),c.jsx("div",{className:"mb-5 flex",children:c.jsx(er,{label:b(M,"wayLabel"),value:o,options:[{value:"single",text:b(M,"oneByOne")},{value:"bulk",text:b(M,"bulkTab")}],onChange:s})}),o==="single"?c.jsx(tS,{editing:u,pending:Ka.isPending,onSubmit:(T)=>Ka.mutate(T),onCancelEdit:()=>f(null),lang:M}):c.jsx(aS,{pending:Za.isPending,onSubmit:(T,j)=>Za.mutate({pts:T,mode:j}),lang:M})]}),c.jsxs("section",{className:"mt-10",children:[c.jsxs("div",{className:"flex flex-wrap items-end justify-between gap-3",children:[c.jsxs("div",{children:[c.jsx("h2",{className:"text-xl font-bold tracking-[-0.01em]",children:b(M,"tableTitle")}),c.jsx("p",{className:"mt-1 text-[var(--dim)]",children:ee&&me?b(M,"tableSummary",{n:q.length,from:et(ee.date,M),to:et(me.date,M)}):b(M,"tableCountOnly",{n:q.length})})]}),c.jsxs("div",{className:"flex flex-wrap gap-2",children:[c.jsx("input",{type:"search","aria-label":b(M,"searchAria"),placeholder:b(M,"searchPlaceholder"),className:"min-h-10 w-52 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 text-sm outline-none focus:border-[var(--accent)]",value:C,onChange:(T)=>E(T.target.value)}),c.jsx("button",{type:"button",onClick:No,disabled:q.length===0,className:"min-h-10 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-semibold disabled:opacity-40",children:b(M,"downloadCsv")})]})]}),q.length===0?c.jsx("p",{className:"mt-4 rounded-2xl border border-dashed border-[var(--border)] px-4 py-6 text-center text-[var(--dim)]",children:b(M,"noPoints")}):c.jsxs("div",{className:"mt-4 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]",children:[Jt.map((T)=>c.jsxs("div",{className:"flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border)] px-4 py-2.5 last:border-b-0",children:[c.jsx("span",{className:"w-28 flex-none font-mono text-sm font-semibold",children:et(T.date,M)}),c.jsx("span",{className:"font-mono text-sm font-bold",children:G4(T.value,ie)}),T.label&&c.jsx("span",{className:"rounded-full bg-[var(--chip)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent)]",children:Co(T.label,ie)}),c.jsx("span",{className:"text-xs font-medium text-[var(--dim)]",children:Tg(T.enteredBy,M)}),c.jsx("span",{className:"ml-auto flex gap-1",children:v===T.id?c.jsxs(c.Fragment,{children:[c.jsx("button",{type:"button",disabled:wt.isPending,onClick:()=>wt.mutate(T.id),className:"min-h-9 rounded-full bg-[var(--bad)] px-3 text-sm font-bold text-white disabled:opacity-50",children:b(M,"confirmDelete")}),c.jsx("button",{type:"button",onClick:()=>x(null),className:"min-h-9 rounded-full border border-[var(--border)] px-3 text-sm font-semibold text-[var(--dim)]",children:b(M,"cancel")})]}):c.jsxs(c.Fragment,{children:[c.jsx("button",{type:"button","aria-label":`${b(M,"editPoint")} ${et(T.date,M)}`,onClick:()=>{f(T),s("single")},className:"min-h-9 rounded-full px-3 text-sm font-semibold text-[var(--accent)]",children:b(M,"editPoint")}),c.jsx("button",{type:"button","aria-label":`${b(M,"deletePoint")} ${et(T.date,M)}`,onClick:()=>x(T.id),className:"min-h-9 rounded-full px-3 text-sm font-semibold text-[var(--bad)]",children:b(M,"deletePoint")})]})})]},T.id)),ct.length===0&&c.jsx("p",{className:"px-4 py-6 text-center text-[var(--dim)]",children:b(M,"noMatch",{q:C})}),ct.length>Jt.length&&c.jsx("button",{type:"button",onClick:()=>m(!0),className:"min-h-11 w-full font-semibold text-[var(--accent)]",children:b(M,"showAll",{n:ct.length})})]})]}),c.jsxs("details",{className:"mt-10 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-5 py-4",children:[c.jsx("summary",{className:"min-h-9 cursor-pointer text-lg font-bold",children:b(M,"datasetSettings")}),c.jsxs("div",{className:"mt-4",children:[c.jsx(Rg,{initial:{title:O.title,unitPrefix:O.unitPrefix,unitSuffix:O.unitSuffix,description:O.description,sourceNote:O.sourceNote,initialData:""},submitText:b(M,"saveSettings"),lang:M,pending:Xa.isPending,withInitialData:!1,onSubmit:(T)=>Xa.mutate(T)},O.id),c.jsx("div",{className:"mt-6 border-t border-[var(--border)] pt-4",children:g?c.jsxs("div",{className:"flex flex-wrap items-center gap-2",children:[c.jsx("p",{className:"font-semibold",children:b(M,"deleteDatasetConfirm",{title:Do(O.title,M),n:q.length})}),c.jsx("button",{type:"button",disabled:xa.isPending,onClick:()=>xa.mutate(),className:"min-h-10 rounded-full bg-[var(--bad)] px-4 font-bold text-white disabled:opacity-50",children:b(M,"confirmDeleteDataset")}),c.jsx("button",{type:"button",onClick:()=>d(!1),className:"min-h-10 rounded-full border border-[var(--border)] px-4 font-semibold text-[var(--dim)]",children:b(M,"cancel")})]}):c.jsx("button",{type:"button",onClick:()=>d(!0),className:"min-h-10 rounded-full border border-[var(--bad)] px-4 font-semibold text-[var(--bad)]",children:b(M,"deleteDataset")})})]})]}),O.sourceNote&&c.jsxs("section",{className:"mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4 leading-relaxed text-[var(--dim)]",children:[c.jsx("b",{className:"text-[var(--text)]",children:b(M,"sourceData")})," ",kg(O,ie)]}),c.jsx("footer",{className:"studio-footer mt-8 text-sm leading-relaxed text-[var(--dim)]",children:b(M,"footerNote")})]}):c.jsx("p",{className:"py-16 text-center text-[var(--dim)]",children:b(M,"openingDataset")})]})]})]})}function Ug(e){return/[",\n]/.test(e)?`"${e.replace(/"/g,'""')}"`:e}var Bu=Fe(en()),oS=new Pu({defaultOptions:{queries:{retry:!1,refetchOnWindowFocus:!1}}}),Zg=document.querySelector("[data-standalone-root]");if(!Zg)throw Error("missing standalone root element");Kg.createRoot(Zg).render(Bu.jsx(Xg.StrictMode,{children:Bu.jsx(ic,{client:oS,children:Bu.jsx(Gg,{})})}));})();
+function Gg(){let[standalonePage,setStandalonePage]=k.useState(()=>window.location.hash==="#standalone");k.useEffect(()=>{let f=()=>setStandalonePage(window.location.hash==="#standalone");return window.addEventListener("hashchange",f),()=>window.removeEventListener("hashchange",f)},[]);let e=vi(),[t,a]=k.useState(null),[n,i]=k.useState(""),[l,r]=k.useState(!1),[o,s]=k.useState("single"),[u,f]=k.useState(null),[g,d]=k.useState(!1),[v,x]=k.useState(null),[C,E]=k.useState(""),[h,m]=k.useState(!1),[p,w]=k.useState(0),[A,B]=k.useState(!1),[N,R]=k.useState(1),[U,Y]=k.useState("portrait"),[J,tt]=k.useState(!1),[at,fi]=k.useState(0),[narOn,setNarOn]=k.useState(!0),[capOn,setCapOn]=k.useState(!0),[musOn,setMusOn]=k.useState(!0),[narUnlocked,setNarUnlocked]=k.useState(!1),[narCustom9,setNarCustom9]=k.useState({}),[narCustomFor9,setNarCustomFor9]=k.useState(null),[narTyped9,setNarTyped9]=k.useState({}),[narTypedFor9,setNarTypedFor9]=k.useState(null),St=k.useRef(null),xt=k.useRef(null),En=k.useRef(null),narRef=k.useRef(null),Xe=Vo({queryKey:["datasets"],queryFn:()=>bt.listDatasets({})}),Ut=Xe.data?.datasets??[],Ce=t!==null&&Ut.some((T)=>T.id===t)?t:(Ut.find((T)=>T.sourceKey==="pertamax-ron92-2000-2026")??Ut[0])?.id??null,Pt=Vo({queryKey:["dataset",Ce],queryFn:()=>bt.getDataset({id:Ce??0}),enabled:Ce!==null}),O=Pt.data?.dataset??null,q=k.useMemo(()=>Pt.data?.points??[],[Pt.data]),ee=q[0],me=q[q.length-1],ge=ee?Dn(ee.date):0,Ke=me?Dn(me.date):0,_e=Math.max(Ke-ge,0),je=q.length>=2&&_e>0,ba=k.useMemo(()=>Z4(q),[q]),narKey9=O?.sourceKey??(O?"local-dataset-"+O.id:null),narData9=narKey9?nar9ByKey[narKey9]||(O?.pasteNarration?.autoGenerated&&q.length>=2?paste9AutoNarration(q,O.unitPrefix||"",O.unitSuffix||"",{title:O.title,topicText:O.title}):O?.pasteNarration)||null:null,hasNar9=!!narData9,narTimeline9=k.useMemo(()=>hasNar9?nar9Timeline(nar9Clips(narData9,narCustomFor9===narKey9?narCustom9:{},narTypedFor9===narKey9?narTyped9:{}),ge,Ke,Math.min(ba/1000,20)):null,[hasNar9,narData9,narCustom9,narCustomFor9,narTyped9,narTypedFor9,narKey9,ge,Ke,ba]),narActive9=!!narTimeline9&&(narOn||capOn),narAudio9=!!narTimeline9&&(narOn||musOn),narSt=narRef.current??(narRef.current={audio:null,ctx:null,musicGain:null,musicTimer:null,musicOn:!1,bar:0,nextBar:0,played:new Set(),lastP:0,currentId:null,wasPlaying:!1,tts:!1}),ut=Ut.find((T)=>T.id===Ce)??null,Ya=k.useMemo(()=>O?Mg(O):ut?Mg(ut):{language:"id",currency:"idr",rate:18000},[O?.displayLanguage,O?.displayCurrency,O?.usdToIdrRate,ut?.displayLanguage,ut?.displayCurrency,ut?.usdToIdrRate]),ie=k.useMemo(()=>Y4(O??ut??{unitPrefix:"",unitSuffix:""},Ya),[O?.unitPrefix,O?.unitSuffix,ut?.unitPrefix,ut?.unitSuffix,Ya.language,Ya.currency,Ya.rate]),M=ie.lang,ya=k.useRef(null),Sa=O?.logoUrl||O?.defaultLogoUrl||null;k.useEffect(()=>{if(ya.current=null,!Sa)return;let T=new Image;T.onload=()=>{ya.current=T},T.src=Sa},[Sa]);let logoReady=async()=>{if(!Sa)return null;if(ya.current)return ya.current;try{let T=new Image;T.src=Sa;await T.decode();ya.current=T;return T}catch{return ya.current}};let Ze=()=>{e.invalidateQueries({queryKey:["datasets"]}),e.invalidateQueries({queryKey:["dataset"]})},z=(T)=>i(T instanceof Error?T.message:b(M,"genericFail")),Ga=kt({mutationFn:(T)=>{let j=Qg(T.initialData);return bt.createDataset({title:T.title.trim(),unitPrefix:T.unitPrefix.trim(),unitSuffix:T.unitSuffix,description:T.description.trim(),sourceNote:T.sourceNote.trim(),enteredBy:"manual",points:j.points})},onSuccess:(T,j)=>{a(T.id),r(!1),i(T.pointCount>0?b(M,"datasetCreated",{title:j.title.trim(),n:T.pointCount}):b(M,"datasetCreatedEmpty",{title:j.title.trim()}))},onError:z,onSettled:Ze}),Xa=kt({mutationFn:(T)=>bt.updateDataset({id:Ce??0,title:T.title.trim(),unitPrefix:T.unitPrefix.trim(),unitSuffix:T.unitSuffix,description:T.description.trim(),sourceNote:T.sourceNote.trim()}),onSuccess:()=>i(b(M,"settingsSaved")),onError:z,onSettled:Ze}),xa=kt({mutationFn:()=>bt.deleteDataset({id:Ce??0}),onSuccess:()=>{a(null),d(!1),i(b(M,"datasetDeleted"))},onError:z,onSettled:Ze}),Ka=kt({mutationFn:async(T)=>u?await bt.updatePoint({id:u.id,...T}):await bt.upsertPoints({datasetId:Ce??0,enteredBy:"manual",mode:"append",points:[T]}),onSuccess:(T,j)=>{i(b(M,u?"pointUpdated":"pointAdded",{date:et(j.date,M)})),f(null)},onError:z,onSettled:Ze}),Za=kt({mutationFn:({pts:T,mode:j})=>bt.upsertPoints({datasetId:Ce??0,enteredBy:"import",mode:j,points:T}),onSuccess:(T)=>i(b(M,"importedNotice",{saved:T.saved,total:T.pointCount})),onError:z,onSettled:Ze}),wt=kt({mutationFn:(T)=>bt.deletePoint({id:T}),onSuccess:()=>{x(null),i(b(M,"pointDeleted"))},onError:z,onSettled:Ze}),K=kt({mutationFn:()=>bt.seedPertamaxDataset({}),onSuccess:(T)=>{a(T.id),i(T.created?b(M,"pertamaxLoaded",{n:T.pointCount}):b(M,"pertamaxExists"))},onError:z,onSettled:Ze}),De=kt({mutationFn:(T)=>bt.setDatasetLogo({id:Ce??0,...T}),onSuccess:()=>i(b(M,"logoSet")),onError:z,onSettled:Ze}),Fa=kt({mutationFn:()=>bt.clearDatasetLogo({id:Ce??0}),onSuccess:()=>i(b(M,"logoRemoved")),onError:z,onSettled:Ze}),An=kt({mutationFn:({id:T,settings:j})=>bt.updateNumberSettings({id:T,...j}),onError:z,onSettled:Ze}),Nn=k.useRef(null),{mutate:On}=An,Lu=k.useCallback((T,j)=>{if(Ce===null)return;let Ee=Ce;if(e.setQueryData(["dataset",Ee],(ne)=>ne?{...ne,dataset:{...ne.dataset,...T}}:ne),Nn.current!==null)window.clearTimeout(Nn.current),Nn.current=null;if(j)On({id:Ee,settings:T});else Nn.current=window.setTimeout(()=>{Nn.current=null,On({id:Ee,settings:T})},500)},[Ce,e,On]),b0=kt({mutationFn:({id:T,settings:j})=>bt.updateDisplaySettings({id:T,displayLanguage:j.language,displayCurrency:j.currency,usdToIdrRate:j.rate}),onError:z,onSettled:Ze}),S=k.useRef(null),{mutate:L}=b0,we=k.useCallback((T,j)=>{if(Ce===null)return;let Ee=Ce;if(e.setQueryData(["dataset",Ee],(ne)=>ne?{...ne,dataset:{...ne.dataset,displayLanguage:T.language,displayCurrency:T.currency,usdToIdrRate:T.rate}}:ne),S.current!==null)window.clearTimeout(S.current),S.current=null;if(j)L({id:Ee,settings:T});else S.current=window.setTimeout(()=>{S.current=null,L({id:Ee,settings:T})},500)},[Ce,e,L]),Tt=async(T)=>{if(!T)return;try{let j=await createImageBitmap(T),Ee=256,ne=document.createElement("canvas");ne.width=256,ne.height=256;let ze=ne.getContext("2d");if(!ze)throw Error("no-ctx");let Ia=Math.min(j.width,j.height);ze.drawImage(j,(j.width-Ia)/2,(j.height-Ia)/2,Ia,Ia,0,0,256,256),j.close();let ir=await new Promise((Pg)=>ne.toBlob(Pg,"image/png"));if(!ir)throw Error("no-blob");let Fg=new Uint8Array(await ir.arrayBuffer());De.mutate({dataBase64:Gp(Fg),mimeType:"image/png"})}catch{i(b(M,"logoUnreadable"))}};k.useEffect(()=>{if(!O||q.length===0)return;if(En.current===O.id)return;En.current=O.id,nar9StopAll(narSt),narSt.played.clear(),narSt.lastP=ge,w(ge);let T=window.matchMedia("(prefers-reduced-motion: reduce)").matches;B(!T&&je),f(null),d(!1),m(!1),E("")},[O?.id,q.length]),k.useEffect(()=>{if(q.length>0&&(p<ge||p>Ke))w(Math.min(Math.max(p,ge),Ke))},[q.length,p,ge,Ke]),k.useEffect(()=>{if(!A||!je)return;let T=0,j=null,Ee=(ne)=>{if(j===null)j=ne;let ze=Math.min(ne-j,100);j=ne,w((Ia)=>{let ir=narActive9?narTimeline9.dateAt(narTimeline9.timeAt(Ia)+ze/1000):Ia+ze/ba*N*_e;if(ir>=Ke)return B(!1),Ke;return ir}),T=requestAnimationFrame(Ee)};return T=requestAnimationFrame(Ee),()=>cancelAnimationFrame(T)},[A,je,ba,N,_e,Ke,narActive9,narTimeline9]);k.useEffect(()=>{if(!narTimeline9){narSt.lastP=p;return}if(A)narSt.wasPlaying=!0;if(!narUnlocked||J){narSt.lastP=p;return}if(musOn&&(A||(p>=Ke&&narSt.currentId)))nar9StartMusic(narSt);if(narOn&&(A||(p>=Ke&&narSt.wasPlaying))){for(let clip of narTimeline9.clips){if((clip.triggerMs??clip.ms)<=p&&(clip.triggerMs??clip.ms)>=narSt.lastP-1&&!narSt.played.has(clip.id)){narSt.played.add(clip.id);nar9PlayClip(narSt,clip,0,()=>{if(narSt.lastP>=Ke-1){narSt.wasPlaying=!1;nar9FadeStopMusic(narSt)}});}}}narSt.lastP=p;},[p,A,narTimeline9,narOn,musOn,narUnlocked,Ke,J]);k.useEffect(()=>{let alive=!0;setNarTyped9(narKey9&&hasNar9?nar9TypedLoad(narKey9):{});setNarTypedFor9(narKey9);if(!narKey9||!hasNar9){setNarCustom9({});setNarCustomFor9(narKey9);return}nar9CustomLoad(narKey9).then((m)=>{if(alive){setNarCustom9(m);setNarCustomFor9(narKey9)}}).catch(()=>{if(alive){setNarCustom9({});setNarCustomFor9(narKey9)}});return()=>{alive=!1}},[narKey9,hasNar9]);let wa=q.length>0?di(q,p):0,_t=k.useMemo(()=>O?F4(O):{numberMode:"auto",numberThresholdPercent:30,numberMinHoldSeconds:0.8,captionSeconds:3,showChangeBadge:!0,forceRefreshMonths:12},[O?.numberMode,O?.numberThresholdPercent,O?.numberMinHoldSeconds,O?.captionSeconds,O?.showChangeBadge,O?.forceRefreshMonths]),Ta=narActive9?narTimeline9.total:ba/N/1000,Ma=k.useMemo(()=>J4(q,_t,Ta),[q,Ta,_t.numberMode,_t.numberThresholdPercent,_t.numberMinHoldSeconds,_t.forceRefreshMonths]),Pa=Ma.effectiveMode==="live"?null:Bg(Ma.anchors,p),zn=Pa?Pa.value:wa,Ao=Pa?Pa.ms:p,Ja=O&&_t.showChangeBadge?Lg(Pa??liveBadgeAnchor9(q,p),Ma.effectiveMode,ie):null,Rn=Mo(zn,ie),ar=k.useMemo(()=>q.some((T)=>Mo(T.value,ie).number.length>9),[q,ie]),Hu=k.useMemo(()=>Hg(q),[q]),$a=qg(q,Hu,p),nr=Ta>0?_t.captionSeconds/Ta*_e:_e,narCap9=narActive9&&capOn?narTimeline9.captionAtMs(p):null,Wa=k.useMemo(()=>q.reduce((T,j)=>T===void 0||j.value>T.value?j:T,void 0),[q]),mi=k.useMemo(()=>q.filter((T)=>T.label!==""),[q]),narUnlock9=()=>{nar9EnsureCtx(narSt);if(!narUnlocked)setNarUnlocked(!0);if(narTimeline9&&A){if(musOn)nar9StartMusic(narSt);if(narOn&&!narSt.currentId){let cap=narTimeline9.captionAtMs(p);if(cap&&!narSt.played.has(cap.clip.id)){narSt.played.add(cap.clip.id);nar9PlayClip(narSt,cap.clip,cap.elapsed,()=>{if(narSt.lastP>=Ke-1){narSt.wasPlaying=!1;nar9FadeStopMusic(narSt)}})}}}} ,narRestart9=()=>{if(!je||J)return;nar9EnsureCtx(narSt);setNarUnlocked(!0);nar9StopClip(narSt);narSt.played.clear();narSt.lastP=ge;narSt.wasPlaying=!0;if(narTimeline9&&musOn)nar9StartMusic(narSt);w(ge);B(!0)},hi=()=>{if(!je||J)return;if(A){B(!1);if(narSt.tts)nar9StopClip(narSt);else if(narSt.audio)narSt.audio.pause();if(narSt.ctx)narSt.ctx.suspend().catch(()=>{});return}nar9EnsureCtx(narSt);setNarUnlocked(!0);if(p>=Ke){nar9StopClip(narSt);narSt.played.clear();narSt.lastP=ge;w(ge)}else if(narSt.audio&&narSt.currentId&&narOn)narSt.audio.play().catch(()=>{});else if(narTimeline9&&narOn&&!narSt.currentId){let cap=narTimeline9.captionAtMs(p);if(cap){narSt.played.add(cap.clip.id);nar9PlayClip(narSt,cap.clip,cap.elapsed,()=>{if(narSt.lastP>=Ke-1){narSt.wasPlaying=!1;nar9FadeStopMusic(narSt)}})}}if(narTimeline9&&musOn)nar9StartMusic(narSt);B(!0)},pi=(T)=>{nar9EnsureCtx(narSt);setNarUnlocked(!0);nar9StopClip(narSt);if(narTimeline9){narSt.played=new Set(narTimeline9.clips.filter((cl)=>(cl.triggerMs??cl.ms)<T-1).map((cl)=>cl.id));narSt.lastP=T;narSt.wasPlaying=!0}if(w(T),je)B(!0);if(narTimeline9&&musOn)nar9StartMusic(narSt);xt.current?.scrollIntoView({behavior:"smooth",block:"start"})},No=()=>{if(!O)return;let T=["tanggal,nilai,label,catatan,dimasukkan_oleh",...q.map((ze)=>[ze.date,String(ze.value),Ug(ze.label),Ug(ze.note),Tg(ze.enteredBy,M)].join(","))],j=new Blob([T.join(`
+`)],{type:"text/csv;charset=utf-8"}),Ee=URL.createObjectURL(j),ne=document.createElement("a");ne.href=Ee,ne.download=`${O.title.toLowerCase().replace(/[^a-z0-9]+/g,"-")}.csv`,ne.click(),URL.revokeObjectURL(Ee)},Ca=()=>`${(O?.title??"animasi-data").toLowerCase().replace(/[^a-z0-9]+/g,"-")}-portrait-720x1280`,Fi=()=>{let T=document.createElement("canvas");return T.width=Cn,T.height=Il,T},Oo=async()=>{if(!O||q.length===0)return;try{await document.fonts.ready}catch{}let T=Fi(),j=T.getContext("2d");if(!j){i(b(M,"pngFail"));return}W4(j,O,q,p,Ag(),await logoReady(),Ma,_t,nr,ie),narCap9&&nar9DrawCaption(j,narCap9),T.toBlob((Ee)=>{if(!Ee){i(b(M,"pngFail"));return}zg(Ee,`${Ca()}.png`),i(b(M,"pngDone"))},"image/png")},Qe=async()=>{if(!O||!je||J)return;try{await document.fonts.ready}catch{}let T=Yg(O,q,Ag(),await logoReady(),Ma,_t,nr,ie);if(!T){i(b(M,"videoFail"));return}nar9StopAll(narSt);let j=Fi(),holdStart9=Math.round(0.35*Rt),animSec9=narActive9?narTimeline9.total:ba/N/1000,Ee=Math.max(2,Math.round(animSec9*Rt)),holdEnd9=narActive9?Math.round(0.45*Rt):Math.round(Math.min(3,Math.max(1.2,_t.numberMinHoldSeconds))*Rt),totalSec9=(holdStart9+Ee+holdEnd9)/Rt,audioBuffer9=null;if(narAudio9){try{audioBuffer9=await nar9RenderMix({duration:totalSec9,offset:holdStart9/Rt,timeline:narTimeline9,narration:narOn,music:musOn})}catch{audioBuffer9=null}if(!audioBuffer9){i(nar9Text(M).exportAudioFail);return}}let scene9={draw:(ctx,ms,frame)=>{T.draw(ctx,ms);if(narActive9&&capOn)nar9DrawCaption(ctx,narTimeline9.captionAt(frame/Rt-holdStart9/Rt))}},ne={canvas:j,scene:scene9,t0:ge,span:_e,holdStartFrames:holdStart9,animFrames:Ee,holdEndFrames:holdEnd9,control:{cancelled:!1},onProgress:(ze)=>fi(ze),audioBuffer:audioBuffer9,dateAtFrame:narActive9?(f)=>narTimeline9.dateAt((f-holdStart9)/Rt):null};St.current=ne.control,tt(!0),fi(0),B(!1),w(ge),i("");try{let ze=null;try{let Ia=await I4(ne);if(Ia)ze={blob:Ia,ext:"mp4"}}catch{ze=null}if(!ze&&!ne.control.cancelled)ze=await eS(ne);if(ne.control.cancelled){i(b(M,"videoCancelled"));return}if(!ze){i(narAudio9?nar9Text(M).exportAudioFail:b(M,"videoUnsupported"));return}zg(ze.blob,`${Ca()}.${ze.ext}`),w(Ke),i(b(M,"videoDone",{ext:ze.ext.toUpperCase(),fps:Rt,seconds:Math.round(v0(ne)/Rt)}))}catch{i(b(M,"videoFail"))}finally{St.current=null,tt(!1),fi(0)}},ct=k.useMemo(()=>[...q].reverse().filter((T)=>C.trim()===""||T.date.includes(C.trim())||T.label.toLowerCase().includes(C.trim().toLowerCase())),[q,C]),Jt=h?ct:ct.slice(0,60);k.useEffect(()=>{let f=()=>{if(narTimeline9)narUnlock9()};window.addEventListener("pointerdown",f);return()=>window.removeEventListener("pointerdown",f)},[narTimeline9,narOn,musOn,A,p,narUnlocked,Ke]);if(standalonePage)return c.jsx("div",{className:"min-h-screen bg-[var(--bg)] text-[var(--text)]",children:c.jsxs("main",{className:"mx-auto w-full max-w-[760px] px-4 pt-6 pb-10 sm:px-6",children:[c.jsx("a",{href:"#",className:"inline-flex min-h-11 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 font-semibold",children:b(M,"backToMain")}),c.jsx(wg,{lang:M,onImported:()=>{a(null),e.invalidateQueries({queryKey:["datasets"]}),e.invalidateQueries({queryKey:["dataset"]})}})]})});return c.jsxs("div",{className:"min-h-screen bg-[var(--bg)] text-[var(--text)]",children:[c.jsx(Yp,{backgroundColor:"var(--bg)"}),c.jsxs("main",{className:`mx-auto w-full max-w-[1060px] px-4 pt-6 pb-10 sm:px-6 ${O&&!l?"studio-main":""} ${U==="lebar"?"studio-wide":""}`,children:[Xe.isPending?c.jsx("p",{className:"py-16 text-center text-[var(--dim)]",children:b(M,"loadingData")}):Xe.isError?c.jsxs("div",{className:"py-16 text-center",children:[c.jsx("p",{className:"font-semibold",children:b(M,"loadError")}),c.jsx("button",{type:"button",onClick:()=>void Xe.refetch(),className:"mt-4 min-h-11 rounded-full bg-[var(--accent-bright)] px-5 font-bold text-[var(--on-accent)]",children:b(M,"retry")})]}):Ut.length===0&&!l?c.jsxs(c.Fragment,{children:[c.jsx("div",{className:"h-[7px] w-16 rounded-full bg-[#ffc400]","aria-hidden":!0}),c.jsx("h1",{className:"mt-3 text-[clamp(1.55rem,4.5vw,2.4rem)] leading-[1.12] font-bold tracking-[-0.01em]",children:b(M,"heroTitle")}),c.jsx("p",{className:"mt-1.5 max-w-[62ch] leading-relaxed text-[var(--dim)]",children:b(M,"heroBody")}),c.jsxs("div",{className:"mt-6 flex flex-wrap gap-3",children:[c.jsx("button",{type:"button",onClick:()=>r(!0),className:"min-h-12 rounded-full bg-[var(--accent-bright)] px-6 font-bold text-[var(--on-accent)] shadow-[0_8px_20px_rgba(247,147,26,0.4)]",children:b(M,"createDatasetBtn")}),c.jsx("button",{type:"button",disabled:K.isPending,onClick:()=>K.mutate(),className:"min-h-12 rounded-full border border-[var(--border)] bg-[var(--surface)] px-6 font-semibold disabled:opacity-50",children:K.isPending?b(M,"loadingPertamax"):b(M,"loadPertamax")})]}),n&&c.jsx("p",{role:"status",className:"mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 font-semibold",children:n})]}):c.jsxs(c.Fragment,{children:[c.jsxs("div",{className:"flex flex-wrap items-center gap-2","aria-label":b(M,"selectDatasetLabel"),children:[Ut.map((T)=>c.jsx("button",{type:"button","aria-pressed":T.id===Ce,onClick:()=>{a(T.id),r(!1)},className:`min-h-10 rounded-full border px-4 text-sm font-semibold ${T.id===Ce&&!l?"border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]":"border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"}`,children:Do(T.title,M)},T.id)),c.jsx("button",{type:"button","aria-pressed":l,onClick:()=>r(!l),className:`min-h-10 rounded-full border px-4 text-sm font-bold ${l?"border-[var(--accent)] bg-[var(--surface)] text-[var(--accent)]":"border-dashed border-[var(--border)] text-[var(--dim)]"}`,children:b(M,"newDataset")})]}),l?c.jsxs("section",{className:"mt-6 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] sm:p-6",children:[c.jsx("h1",{className:"text-2xl font-bold tracking-[-0.01em]",children:b(M,"newDatasetTitle")}),c.jsx("p",{className:"mt-1 mb-5 max-w-[62ch] leading-relaxed text-[var(--dim)]",children:b(M,"newDatasetBody")}),c.jsx(Rg,{initial:{title:"",unitPrefix:"",unitSuffix:"",description:"",sourceNote:"",initialData:""},submitText:b(M,"createDatasetSubmit"),lang:M,pending:Ga.isPending,withInitialData:!0,onSubmit:(T)=>Ga.mutate(T),onCancel:Ut.length>0?()=>r(!1):void 0})]}):O?c.jsxs(c.Fragment,{children:[U==="lebar"&&c.jsxs(c.Fragment,{children:[c.jsx("div",{className:"mt-6 h-[7px] w-full rounded-full bg-[#ffc400]","aria-hidden":!0}),c.jsx("h1",{className:"mt-3 text-[clamp(1.35rem,4vw,2.1rem)] leading-[1.15] font-bold tracking-[-0.01em]",children:f0(O.title,M)}),O.description&&c.jsx("p",{className:"mt-1.5 max-w-[62ch] leading-relaxed text-[var(--dim)]",children:K4(O,ie)})]}),c.jsx("div",{className:U==="portrait"?"studio-stage-wrap mx-auto mt-5 w-full max-w-[430px] scroll-mt-4":"studio-stage-wrap mt-5 scroll-mt-4 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 pt-5 pb-4 shadow-[var(--shadow)] sm:px-5",children:q.length===0?c.jsxs("div",{className:`py-10 text-center ${U==="portrait"?"rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 shadow-[var(--shadow)]":""}`,children:[c.jsx("p",{className:"text-lg font-bold",children:b(M,"emptyDatasetTitle")}),c.jsx("p",{className:"mx-auto mt-1 max-w-[46ch] leading-relaxed text-[var(--dim)]",children:b(M,"emptyDatasetBody")})]}):c.jsxs(c.Fragment,{children:[c.jsxs("div",{ref:xt,style:{position:"relative"},className:U==="portrait"?"flex aspect-[9/16] flex-col overflow-hidden rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-5 pt-5 pb-4 shadow-[var(--shadow)]":"",children:[U==="portrait"&&c.jsxs(c.Fragment,{children:[c.jsx("div",{className:"h-[7px] w-full rounded-full bg-[#ffc400]","aria-hidden":!0}),c.jsx("h1",{className:"mt-2.5 line-clamp-2 text-[1.28rem] leading-[1.18] font-bold tracking-[-0.01em]",children:f0(O.title,M)})]}),c.jsxs("div",{className:U==="portrait"?"mt-3 flex flex-col items-start":"flex flex-wrap items-end gap-x-6 gap-y-2",children:[c.jsxs("div",{className:`font-mono leading-none font-bold tracking-[-0.03em] whitespace-nowrap ${U==="portrait"?ar?"text-[clamp(1.9rem,9.5vw,2.7rem)]":"text-[clamp(2.3rem,12vw,3.4rem)]":ar?"text-[clamp(2.1rem,7.5vw,3.8rem)]":"text-[clamp(2.5rem,9vw,4.6rem)]"}`,children:[Rn.prefix&&c.jsx("span",{className:"mr-[0.06em] align-[0.35em] text-[0.55em] text-[var(--accent)]",children:Rn.prefix}),Rn.number,Rn.suffix&&c.jsx("span",{className:"ml-[0.08em] text-[0.4em] font-semibold text-[var(--dim)]",children:Rn.suffix})]}),c.jsxs("div",{className:"min-w-0",children:[c.jsxs("div",{style:{minHeight:U==="portrait"?"1.9rem":"1.75rem"},className:`flex items-center gap-x-2.5 ${U==="portrait"?"mt-2":""}`,children:[c.jsx("span",{style:{fontSize:U==="portrait"?"clamp(1.35rem,6.5vw,1.6rem)":"clamp(1.2rem,5.8vw,1.45rem)",lineHeight:1.15,flex:"none"},className:"font-mono font-bold whitespace-nowrap",children:Ou(Ao,M)}),(_t.showChangeBadge||Ja)&&c.jsx("span",{"aria-hidden":!Ja,style:{visibility:Ja?"visible":"hidden",minWidth:"min(10em,32vw)",textAlign:"center",flex:"none"},className:`rounded-full px-2.5 py-0.5 text-[0.82rem] font-bold whitespace-nowrap text-[var(--surface)] ${Ja&&Ja.up?"bg-[var(--good)]":"bg-[var(--bad)]"}`,children:Ja?Ja.text:"\u25b2 \u2014"})]}),!je&&c.jsx("div",{className:"mt-0.5 max-w-[44ch] text-[0.92rem] leading-snug text-[var(--dim)]",children:b(M,"needTwoPoints")})]}),ee&&c.jsxs("div",{className:U==="portrait"?"mt-2.5 w-full":"w-full text-right sm:ml-auto sm:w-auto sm:min-w-[320px] sm:flex-1",children:[c.jsxs("div",{className:`flex flex-wrap items-baseline gap-x-2 gap-y-1 ${U==="portrait"?"":"justify-end"}`,children:[c.jsx("span",{className:"font-mono text-[1.35rem] font-bold text-[var(--accent)]",children:ee.value>0&&zn>0?zu(zn/ee.value,M):ee.value!==0?Ru(zn/ee.value-1,M):ft(zn-ee.value,ie)}),c.jsx("span",{className:"text-[0.95rem] font-semibold text-[var(--dim)]",children:b(M,"fromInitial")})]}),$a&&c.jsxs("div",{className:`mt-1 grid w-full grid-cols-[46%_54%] font-mono text-[clamp(0.75rem,3.15vw,0.92rem)] font-bold tracking-[-0.04em] ${U==="portrait"?"":"ml-auto max-w-[460px]"}`,children:[c.jsxs("span",{className:"min-w-0 text-left whitespace-nowrap text-[var(--good)]",children:["ATH ",ft($a.ath,ie)]}),c.jsxs("span",{className:"min-w-0 text-left whitespace-nowrap text-[var(--bad)]",children:["ATL (",$a.atlYear,") ",ft($a.atl,ie)]})]}),c.jsx("div",{className:"mt-2 h-[7px] w-full rounded-full bg-[#ffc400]","aria-hidden":!0})]})]}),c.jsx($4,{dataset:O,points:q,t:p,portrait:U==="portrait",captionWindowMs:nr,disp:ie}),narCap9&&c.jsx("div",{role:"status","aria-live":"polite",style:{position:"absolute",left:12,right:12,bottom:U==="portrait"?78:14,zIndex:5,pointerEvents:"none",textAlign:"center",fontWeight:800,lineHeight:1.15,letterSpacing:"0.01em",borderRadius:18,padding:"12px 14px",fontSize:narCap9.hook?"clamp(1.55rem,8.4vw,2.35rem)":"clamp(1.3rem,6.8vw,1.95rem)",background:narCap9.hook?"#ffc400":"rgba(12,12,14,0.94)",color:narCap9.hook?"#14161a":"#ffffff",border:narCap9.hook?"3px solid #14161a":"3px solid #ffc400",boxShadow:"0 10px 28px rgba(0,0,0,0.38)",transform:narCap9.hook?"scale(1.03)":"scale(1)",transition:"transform 0.25s ease-out"},children:narCap9.clip.caption}),U==="portrait"&&ee&&me&&c.jsxs("div",{className:"mt-auto pt-2",children:[c.jsxs("div",{className:"text-[0.98rem] font-bold",children:[et(ee.date,M)," – ",et(me.date,M)]}),c.jsx("div",{className:"mt-2 h-[5px] overflow-hidden rounded-full bg-[var(--border)]",role:"progressbar","aria-label":b(M,"progressAria"),"aria-valuemin":0,"aria-valuemax":100,"aria-valuenow":_e>0?Math.round((p-ge)/_e*100):0,children:c.jsx("div",{className:"h-full w-full origin-left rounded-full bg-[var(--accent-bright)] will-change-transform",style:{transform:`scaleX(${_e>0?Math.min(1,Math.max(0,(p-ge)/_e)):0})`}})})]})]}),c.jsxs("div",{className:"mt-3 flex flex-wrap items-center gap-x-3.5 gap-y-2.5",children:[c.jsx("button",{type:"button",onClick:hi,disabled:!je||J,"aria-label":b(M,A?"pauseAnim":"playAnim"),className:"grid h-14 w-14 flex-none place-items-center rounded-full bg-[var(--accent-bright)] text-[var(--on-accent)] shadow-[0_8px_20px_rgba(247,147,26,0.4)] transition-transform active:scale-95 disabled:opacity-40",children:A?c.jsx("svg",{viewBox:"0 0 24 24",className:"h-6 w-6 fill-current","aria-hidden":!0,children:c.jsx("path",{d:"M6 4h4v16H6zM14 4h4v16h-4z"})}):c.jsx("svg",{viewBox:"0 0 24 24",className:"h-6 w-6 fill-current","aria-hidden":!0,children:c.jsx("path",{d:"M7 4.5v15l13-7.5z"})})}),c.jsx("button",{type:"button",disabled:!je||J,"aria-label":b(M,"restartAnim"),onClick:()=>narRestart9(),className:"grid h-11 w-11 flex-none place-items-center rounded-full border border-[var(--border)] text-[var(--dim)] disabled:opacity-40",children:c.jsxs("svg",{viewBox:"0 0 24 24",className:"h-[19px] w-[19px] fill-none stroke-current stroke-2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[c.jsx("path",{d:"M3 12a9 9 0 1 0 3-6.7"}),c.jsx("path",{d:"M3 4v5h5"})]})}),c.jsx("input",{type:"range",min:0,max:1e4,value:_e>0?Math.round((p-ge)/_e*1e4):0,disabled:!je||J,"aria-label":b(M,"scrubAria"),className:"h-9 min-w-[160px] flex-1 accent-[var(--accent-bright)]",onChange:(T)=>{let v=ge+Number(T.target.value)/1e4*_e;B(!1);nar9StopClip(narSt);if(narSt.ctx)narSt.ctx.suspend().catch(()=>{});if(narTimeline9){narSt.played=new Set(narTimeline9.clips.filter((cl)=>(cl.triggerMs??cl.ms)<v-1).map((cl)=>cl.id));narSt.lastP=v;narSt.wasPlaying=!1}w(v)}}),c.jsx(er,{label:b(M,"speedLabel"),value:String(N),options:[{value:"0.5",text:`${Wl(0.5,M)}×`},{value:"1",text:"1×"},{value:"2",text:"2×"},{value:"4",text:"4×"}],onChange:(T)=>R(Number(T))}),c.jsx(er,{label:b(M,"formatLabel"),value:U,options:[{value:"lebar",text:b(M,"wideFormat")},{value:"portrait",text:b(M,"portraitFormat")}],onChange:(T)=>{if(!J)Y(T)}})]}),c.jsx(pasteDatasetPanel,{disabled:J,onGenerate:async(T)=>{let j=await bt.createDataset({title:T.title,unitPrefix:T.unitPrefix,unitSuffix:T.unitSuffix,description:T.description,sourceNote:T.sourceNote,enteredBy:"paste",points:T.points});await bt.setDatasetNarration({id:j.id,narration:T.narration});a(j.id);r(!1);i(b(M,"datasetCreated",{title:T.title,n:j.pointCount}));Ze();return j}}),hasNar9&&narTimeline9&&c.jsx(nar9Panel,{lang:M,timeline:narTimeline9,narOn:narOn,capOn:capOn,musOn:musOn,disabled:J,canPlay:je,unlocked:narUnlocked,datasetKey:narKey9,onToggleNar:()=>{let v=!narOn;setNarOn(v);if(!v)nar9StopClip(narSt)},onToggleCap:()=>setCapOn(!capOn),onToggleMus:()=>{let v=!musOn;setMusOn(v);if(!v)nar9StopMusic(narSt);else if(narUnlocked&&A)nar9StartMusic(narSt)},onRestart:()=>narRestart9(),onPreview:()=>{nar9StopClip(narSt);B(!1);if(narSt.ctx)narSt.ctx.suspend().catch(()=>{})},onCustom:(clipId,entry)=>{nar9StopClip(narSt);setNarCustomFor9(narKey9);setNarCustom9((prev)=>{let n={...prev};if(entry)n[clipId]=entry;else delete n[clipId];return n})},onTyped:(clipId,text)=>{nar9StopClip(narSt);nar9TypedSave(narKey9,clipId,text);setNarTypedFor9(narKey9);setNarTyped9((prev)=>{let n={...prev};if(text)n[clipId]=text;else delete n[clipId];return n})}}),c.jsx(rS,{settings:Ya,disp:ie,datasetId:O.id,disabled:J,onChange:we}),c.jsx(iS,{settings:_t,plan:Ma,animSeconds:Ta,speed:narActive9?1:N,disabled:J,onChange:Lu,lang:M}),c.jsxs("div",{className:"mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5",children:[(O.logoUrl||O.defaultLogoUrl)?c.jsx("img",{src:O.logoUrl||O.defaultLogoUrl,alt:b(M,"logoAlt"),className:"h-11 w-11 flex-none rounded-full object-cover ring-2 ring-[var(--border)]"}):c.jsx("span",{className:"grid h-11 w-11 flex-none place-items-center rounded-full bg-[var(--chip)]","aria-hidden":!0,children:c.jsx("span",{className:"h-4 w-4 rounded-full bg-[var(--accent-bright)] ring-4 ring-[var(--accent-bright)]/25"})}),c.jsxs("div",{className:"min-w-[180px] flex-1",children:[c.jsx("div",{className:"font-bold",children:b(M,"logoTitle")}),c.jsx("p",{className:"text-sm leading-snug text-[var(--dim)]",children:b(M,"logoBody")})]}),c.jsxs("label",{className:"inline-flex min-h-11 cursor-pointer items-center rounded-full bg-[var(--accent-bright)] px-4 font-bold text-[var(--on-accent)]",children:[De.isPending?b(M,"uploading"):(O.logoUrl||O.defaultLogoUrl)?b(M,"changeLogo"):b(M,"uploadLogo"),c.jsx("input",{type:"file",accept:"image/png,image/jpeg,image/webp,image/gif","aria-label":b(M,"uploadLogoAria"),className:"sr-only",disabled:De.isPending||J,onChange:(T)=>{Tt(T.target.files?.[0]),T.target.value=""}})]}),O.logoUrl&&c.jsx("button",{type:"button",disabled:Fa.isPending||J,onClick:()=>Fa.mutate(),className:"min-h-11 rounded-full border border-[var(--border)] px-4 font-semibold text-[var(--dim)] disabled:opacity-50",children:b(M,"removeLogo")})]}),U==="portrait"&&c.jsxs("div",{className:"mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsxs("div",{className:"flex flex-wrap gap-2.5",children:[c.jsx("button",{type:"button",disabled:!je||J,onClick:()=>void Qe(),className:"min-h-12 flex-1 rounded-full bg-[var(--accent-bright)] px-5 font-bold whitespace-nowrap text-[var(--on-accent)] shadow-[0_8px_20px_rgba(247,147,26,0.4)] disabled:opacity-50",children:J?b(M,"exporting",{pct:Math.round(at*100)}):b(M,"exportVideo")}),c.jsx("button",{type:"button",disabled:J,onClick:()=>void Oo(),className:"min-h-12 rounded-full border border-[var(--border)] px-5 font-semibold whitespace-nowrap disabled:opacity-50",children:b(M,"downloadFrame")}),J&&c.jsx("button",{type:"button",onClick:()=>{if(St.current)St.current.cancelled=!0},className:"min-h-12 rounded-full border border-[var(--bad)] px-5 font-semibold whitespace-nowrap text-[var(--bad)]",children:b(M,"cancelExport")})]}),J?c.jsx("div",{className:"mt-3 h-2 overflow-hidden rounded-full bg-[var(--border)]",role:"progressbar","aria-label":b(M,"exportProgressAria"),"aria-valuemin":0,"aria-valuemax":100,"aria-valuenow":Math.round(at*100),children:c.jsx("div",{className:"h-full rounded-full bg-[var(--accent-bright)] transition-[width] duration-200",style:{width:`${at*100}%`}})}):c.jsx("p",{className:"mt-2.5 text-sm leading-relaxed text-[var(--dim)]",children:b(M,"exportHint",{duration:Math.round(narActive9?narTimeline9.total+narTimeline9.clips[narTimeline9.clips.length-1].duration+1.1:ba/N/1000),speed:Wl(narActive9?1:N,M)})})]})]})}),n&&c.jsx("p",{role:"status",className:"mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 font-semibold",children:n}),ee&&me&&Wa&&c.jsxs("div",{className:"mt-4 grid gap-3 sm:grid-cols-3",children:[c.jsxs("div",{className:"rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsx("div",{className:"text-[0.8rem] font-semibold tracking-[0.05em] text-[var(--dim)] uppercase",children:b(M,"initialValue")}),c.jsx("div",{className:"mt-1.5 font-mono text-[clamp(1.3rem,3.4vw,1.65rem)] font-bold tracking-[-0.02em]",children:ft(ee.value,ie)}),c.jsx("div",{className:"mt-1 text-sm text-[var(--dim)]",children:et(ee.date,M)})]}),c.jsxs("div",{className:"rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsx("div",{className:"text-[0.8rem] font-semibold tracking-[0.05em] text-[var(--dim)] uppercase",children:b(M,"peakValue")}),c.jsx("div",{className:"mt-1.5 font-mono text-[clamp(1.3rem,3.4vw,1.65rem)] font-bold tracking-[-0.02em]",children:ft(Wa.value,ie)}),c.jsxs("div",{className:"mt-1 text-sm text-[var(--dim)]",children:[et(Wa.date,M),Wa.label?` · ${Co(Wa.label,ie)}`:""]})]}),c.jsxs("div",{className:"rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4",children:[c.jsx("div",{className:"text-[0.8rem] font-semibold tracking-[0.05em] text-[var(--dim)] uppercase",children:b(M,"lastValue")}),c.jsx("div",{className:"mt-1.5 font-mono text-[clamp(1.3rem,3.4vw,1.65rem)] font-bold tracking-[-0.02em]",children:ft(me.value,ie)}),c.jsxs("div",{className:"mt-1 text-sm text-[var(--dim)]",children:[et(me.date,M),ee.value!==0&&c.jsxs(c.Fragment,{children:[" · ",c.jsx("span",{className:me.value>=ee.value?"font-semibold text-[var(--good)]":"font-semibold text-[var(--bad)]",children:ee.value>0&&me.value/ee.value>=10?zu(me.value/ee.value,M):Ru(me.value/ee.value-1,M)})," ",b(M,"fromStartShort")]})]})]})]}),mi.length>0&&c.jsxs("section",{className:"mt-8",children:[c.jsx("h2",{className:"text-xl font-bold tracking-[-0.01em]",children:b(M,"momentsTitle")}),c.jsx("p",{className:"mt-1 mb-3.5 max-w-[68ch] leading-relaxed text-[var(--dim)]",children:b(M,"momentsBody")}),c.jsx("div",{className:"flex flex-wrap gap-2",children:mi.map((T)=>{let j=p>=Dn(T.date);return c.jsxs("button",{type:"button",onClick:()=>pi(Dn(T.date)),className:`inline-flex min-h-10 items-baseline gap-2 rounded-full border bg-[var(--surface)] px-3.5 text-sm font-semibold ${j?"border-[var(--accent)] text-[var(--accent)]":"border-[var(--border)]"}`,children:[Co(T.label,ie),c.jsx("small",{className:"font-mono font-medium text-[var(--dim)]",children:et(T.date,M)})]},T.id)})})]}),c.jsxs("section",{className:"mt-10 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow)] sm:p-6",children:[c.jsx("h2",{className:"text-xl font-bold tracking-[-0.01em]",children:b(M,"inputTitle")}),c.jsx("p",{className:"mt-1 mb-4 max-w-[68ch] leading-relaxed text-[var(--dim)]",children:b(M,"inputBody",{title:Do(O.title,M)})}),c.jsx("div",{className:"mb-5 flex",children:c.jsx(er,{label:b(M,"wayLabel"),value:o,options:[{value:"single",text:b(M,"oneByOne")},{value:"bulk",text:b(M,"bulkTab")}],onChange:s})}),o==="single"?c.jsx(tS,{editing:u,pending:Ka.isPending,onSubmit:(T)=>Ka.mutate(T),onCancelEdit:()=>f(null),lang:M}):c.jsx(aS,{pending:Za.isPending,onSubmit:(T,j)=>Za.mutate({pts:T,mode:j}),lang:M})]}),c.jsxs("section",{className:"mt-10",children:[c.jsxs("div",{className:"flex flex-wrap items-end justify-between gap-3",children:[c.jsxs("div",{children:[c.jsx("h2",{className:"text-xl font-bold tracking-[-0.01em]",children:b(M,"tableTitle")}),c.jsx("p",{className:"mt-1 text-[var(--dim)]",children:ee&&me?b(M,"tableSummary",{n:q.length,from:et(ee.date,M),to:et(me.date,M)}):b(M,"tableCountOnly",{n:q.length})})]}),c.jsxs("div",{className:"flex flex-wrap gap-2",children:[c.jsx("input",{type:"search","aria-label":b(M,"searchAria"),placeholder:b(M,"searchPlaceholder"),className:"min-h-10 w-52 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 text-sm outline-none focus:border-[var(--accent)]",value:C,onChange:(T)=>E(T.target.value)}),c.jsx("button",{type:"button",onClick:No,disabled:q.length===0,className:"min-h-10 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-semibold disabled:opacity-40",children:b(M,"downloadCsv")})]})]}),q.length===0?c.jsx("p",{className:"mt-4 rounded-2xl border border-dashed border-[var(--border)] px-4 py-6 text-center text-[var(--dim)]",children:b(M,"noPoints")}):c.jsxs("div",{className:"mt-4 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]",children:[Jt.map((T)=>c.jsxs("div",{className:"flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border)] px-4 py-2.5 last:border-b-0",children:[c.jsx("span",{className:"w-28 flex-none font-mono text-sm font-semibold",children:et(T.date,M)}),c.jsx("span",{className:"font-mono text-sm font-bold",children:G4(T.value,ie)}),T.label&&c.jsx("span",{className:"rounded-full bg-[var(--chip)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent)]",children:Co(T.label,ie)}),c.jsx("span",{className:"text-xs font-medium text-[var(--dim)]",children:Tg(T.enteredBy,M)}),c.jsx("span",{className:"ml-auto flex gap-1",children:v===T.id?c.jsxs(c.Fragment,{children:[c.jsx("button",{type:"button",disabled:wt.isPending,onClick:()=>wt.mutate(T.id),className:"min-h-9 rounded-full bg-[var(--bad)] px-3 text-sm font-bold text-white disabled:opacity-50",children:b(M,"confirmDelete")}),c.jsx("button",{type:"button",onClick:()=>x(null),className:"min-h-9 rounded-full border border-[var(--border)] px-3 text-sm font-semibold text-[var(--dim)]",children:b(M,"cancel")})]}):c.jsxs(c.Fragment,{children:[c.jsx("button",{type:"button","aria-label":`${b(M,"editPoint")} ${et(T.date,M)}`,onClick:()=>{f(T),s("single")},className:"min-h-9 rounded-full px-3 text-sm font-semibold text-[var(--accent)]",children:b(M,"editPoint")}),c.jsx("button",{type:"button","aria-label":`${b(M,"deletePoint")} ${et(T.date,M)}`,onClick:()=>x(T.id),className:"min-h-9 rounded-full px-3 text-sm font-semibold text-[var(--bad)]",children:b(M,"deletePoint")})]})})]},T.id)),ct.length===0&&c.jsx("p",{className:"px-4 py-6 text-center text-[var(--dim)]",children:b(M,"noMatch",{q:C})}),ct.length>Jt.length&&c.jsx("button",{type:"button",onClick:()=>m(!0),className:"min-h-11 w-full font-semibold text-[var(--accent)]",children:b(M,"showAll",{n:ct.length})})]})]}),c.jsxs("details",{className:"mt-10 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-5 py-4",children:[c.jsx("summary",{className:"min-h-9 cursor-pointer text-lg font-bold",children:b(M,"datasetSettings")}),c.jsxs("div",{className:"mt-4",children:[c.jsx(Rg,{initial:{title:O.title,unitPrefix:O.unitPrefix,unitSuffix:O.unitSuffix,description:O.description,sourceNote:O.sourceNote,initialData:""},submitText:b(M,"saveSettings"),lang:M,pending:Xa.isPending,withInitialData:!1,onSubmit:(T)=>Xa.mutate(T)},O.id),c.jsx("div",{className:"mt-6 border-t border-[var(--border)] pt-4",children:g?c.jsxs("div",{className:"flex flex-wrap items-center gap-2",children:[c.jsx("p",{className:"font-semibold",children:b(M,"deleteDatasetConfirm",{title:Do(O.title,M),n:q.length})}),c.jsx("button",{type:"button",disabled:xa.isPending,onClick:()=>xa.mutate(),className:"min-h-10 rounded-full bg-[var(--bad)] px-4 font-bold text-white disabled:opacity-50",children:b(M,"confirmDeleteDataset")}),c.jsx("button",{type:"button",onClick:()=>d(!1),className:"min-h-10 rounded-full border border-[var(--border)] px-4 font-semibold text-[var(--dim)]",children:b(M,"cancel")})]}):c.jsx("button",{type:"button",onClick:()=>d(!0),className:"min-h-10 rounded-full border border-[var(--bad)] px-4 font-semibold text-[var(--bad)]",children:b(M,"deleteDataset")})})]})]}),O.sourceNote&&c.jsxs("section",{className:"mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4 leading-relaxed text-[var(--dim)]",children:[c.jsx("b",{className:"text-[var(--text)]",children:b(M,"sourceData")})," ",kg(O,ie)]}),c.jsx("footer",{className:"studio-footer mt-8 text-sm leading-relaxed text-[var(--dim)]",children:b(M,"footerNote")})]}):c.jsx("p",{className:"py-16 text-center text-[var(--dim)]",children:b(M,"openingDataset")})]})]})]})}function Ug(e){return/[",\n]/.test(e)?`"${e.replace(/"/g,'""')}"`:e}var Bu=Fe(en()),oS=new Pu({defaultOptions:{queries:{retry:!1,refetchOnWindowFocus:!1}}}),Zg=document.querySelector("[data-standalone-root]");if(!Zg)throw Error("missing standalone root element");Kg.createRoot(Zg).render(Bu.jsx(Xg.StrictMode,{children:Bu.jsx(ic,{client:oS,children:Bu.jsx(Gg,{})})}));})();
 </script>
   </body>
 </html>
