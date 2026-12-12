@@ -6,6 +6,11 @@
       "slug": "bitcoin",
       "file": "bitcoin.json",
       "title": "Harga Bitcoin dari awal sampai sekarang"
+    },
+    {
+      "slug": "pertamax",
+      "file": "pertamax.json",
+      "title": "Harga Pertamax dari awal sampai sekarang"
     }
   ]
 }

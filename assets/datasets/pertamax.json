@@ -1,0 +1,169 @@
+{
+  "_comment": "Naikkan version setiap mengubah metadata atau titik data, supaya browser pengunjung memperbarui salinan lokalnya. defaultSettings hanya dipakai saat dataset pertama kali dibuat di browser; pengaturan dan logo yang sudah diubah pengguna tidak ditimpa.",
+  "defaultSettings": {
+    "captionSeconds": 3,
+    "displayCurrency": "idr",
+    "displayLanguage": "id",
+    "forceRefreshMonths": 12,
+    "numberMinHoldSeconds": 0.8,
+    "numberMode": "change",
+    "numberThresholdPercent": 5,
+    "showChangeBadge": true,
+    "usdToIdrRate": 18000
+  },
+  "description": "Pertamax RON 92 diluncurkan 10 Desember 1999 menggantikan Premix dan Super TT. Data harga yang terdokumentasi mulai Rp1.400 per liter pada 2000, naik turun mengikuti kebijakan harga BBM, mencapai rekor Rp16.250 pada Juni 2026, lalu Rp15.950 pada Desember 2026.",
+  "enteredBy": "muse",
+  "points": [
+    {
+      "date": "2000-01-01",
+      "label": "Awal data",
+      "value": 1400
+    },
+    {
+      "date": "2001-01-01",
+      "value": 1850
+    },
+    {
+      "date": "2002-01-01",
+      "value": 2050
+    },
+    {
+      "date": "2003-01-01",
+      "value": 2550
+    },
+    {
+      "date": "2004-12-01",
+      "value": 4000
+    },
+    {
+      "date": "2005-09-01",
+      "value": 5700
+    },
+    {
+      "date": "2006-01-01",
+      "value": 5000
+    },
+    {
+      "date": "2007-12-01",
+      "value": 7500
+    },
+    {
+      "date": "2008-12-01",
+      "value": 6800
+    },
+    {
+      "date": "2009-12-01",
+      "value": 6300
+    },
+    {
+      "date": "2010-12-01",
+      "value": 6900
+    },
+    {
+      "date": "2011-03-01",
+      "value": 8100
+    },
+    {
+      "date": "2012-04-01",
+      "value": 10200
+    },
+    {
+      "date": "2013-10-01",
+      "value": 10300
+    },
+    {
+      "date": "2014-07-01",
+      "value": 11300
+    },
+    {
+      "date": "2014-12-01",
+      "value": 9950
+    },
+    {
+      "date": "2016-03-01",
+      "value": 7950
+    },
+    {
+      "date": "2016-03-15",
+      "value": 7750
+    },
+    {
+      "date": "2016-08-15",
+      "value": 7350
+    },
+    {
+      "date": "2017-08-01",
+      "value": 8250
+    },
+    {
+      "date": "2018-10-10",
+      "value": 10400
+    },
+    {
+      "date": "2019-02-10",
+      "value": 9850
+    },
+    {
+      "date": "2020-02-01",
+      "value": 9000
+    },
+    {
+      "date": "2021-12-01",
+      "value": 9000
+    },
+    {
+      "date": "2022-04-01",
+      "value": 12500
+    },
+    {
+      "date": "2022-09-03",
+      "value": 14500
+    },
+    {
+      "date": "2022-12-01",
+      "value": 13900
+    },
+    {
+      "date": "2023-01-03",
+      "value": 12800
+    },
+    {
+      "date": "2023-06-01",
+      "value": 12400
+    },
+    {
+      "date": "2024-12-01",
+      "value": 12100
+    },
+    {
+      "date": "2025-01-01",
+      "value": 12500
+    },
+    {
+      "date": "2026-04-01",
+      "value": 12300
+    },
+    {
+      "date": "2026-06-10",
+      "label": "Rekor tertinggi",
+      "value": 16250
+    },
+    {
+      "date": "2026-08-01",
+      "value": 15950
+    },
+    {
+      "date": "2026-12-01",
+      "value": 15950
+    }
+  ],
+  "schemaVersion": 1,
+  "slug": "pertamax",
+  "sourceKey": "pertamax-ron92-2000-2026",
+  "sourceNote": "Kompilasi observasi harga historis Pertamax RON 92, terutama harga acuan Jakarta, diperiksa 12 Desember 2026. Dataset ini parsial dan tanggal yang hilang tidak diinterpolasi. Sumber: tabel historis UNPAS, Bloomberg Technoz, Detik Finance, Sekretariat Kabinet, Tirto, CNBC Indonesia, CNN Indonesia, RRI, dan Medcom. Nilai historis 2004–2006 memiliki perbedaan antar sumber, dan harga 2026 adalah nilai acuan Jakarta yang dilaporkan, bukan harga nasional seragam yang terverifikasi.",
+  "title": "Harga Pertamax dari awal sampai sekarang",
+  "unitPrefix": "Rp",
+  "unitSuffix": "/liter",
+  "updatedAt": "2026-12-12",
+  "version": 1
+}
