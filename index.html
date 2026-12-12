@@ -2689,7 +2689,7 @@ function paste9TemplateParts(value) {
   }
 }
 function paste9TemplateValue(value, prefix, suffix) {
-  var spokenSuffix = paste9SpokenSuffix(suffix);
+  var spokenSuffix = paste9SpokenSuffix(paste9NarrationSuffix(suffix));
   var parts = paste9TemplateParts(value);
   if (!parts) return paste9FormatValue(value, prefix, spokenSuffix);
   return (prefix || "") + parts.text + " " + parts.word + spokenSuffix;
@@ -2702,28 +2702,71 @@ function paste9TemplateApprox(value, prefix, suffix) {
   if (parts.shown < value * 0.996) return "tembus " + phrase;
   return phrase;
 }
-/* Kata mata uang disebut jarang-jarang saja biar klip tidak
-   kepanjangan: lengkap di hook dan rekor, klip tengah/penutup cukup
-   angka + skala. Polanya tetap (deterministik), bukan acak tiap
-   reload. Di ucapan kata mata uang ditaruh sesudah skala
-   ("78,5 juta rupiah per ton"); caption tetap pakai awalan singkat
-   ("Rp78,5 JUTA") di momen yang sama. */
+/* Kata mata uang disebut random saja, kira-kira 30% klip, biar tidak
+   kepanjangan dan tidak disebut terus: hook, penutup, ATH/ATL, dan
+   klip tengah semua boleh kebagian, tapi tidak pernah semua klip dan
+   sebisa mungkin tidak runtut dua klip berurutan. Pilihan klipnya
+   pseudo-random deterministik dari isi dataset, jadi stabil per
+   dataset/klip dan tidak berubah tiap reload. Di ucapan kata mata
+   uang ditaruh sesudah skala ("78,5 juta rupiah per ton"); caption
+   pakai awalan singkat ("Rp78,5 JUTA") di klip yang sama persis. */
 function paste9CurrencyWord(prefix) {
   var key = String(prefix || "").trim().toLowerCase();
-  if (key === "rp" || key === "rp." || key === "rupiah") return "rupiah";
-  if (key === "$" || key === "usd" || key === "us$") return "dolar";
-  if (key === "€" || key === "eur") return "euro";
-  if (key === "£" || key === "gbp") return "pound";
-  if (key === "¥" || key === "jpy") return "yen";
-  if (key === "cny") return "yuan";
-  if (key === "rm" || key === "myr") return "ringgit";
-  if (key === "sgd") return "dolar Singapura";
+  if (key === "rp" || key === "rp." || key === "idr" || key === "rupiah") return "rupiah";
+  if (key === "$" || key === "usd" || key === "us$" || key === "dollar" || key === "dolar") return "dolar";
+  if (key === "€" || key === "eur" || key === "euro") return "euro";
+  if (key === "£" || key === "gbp" || key === "pound") return "pound";
+  if (key === "¥" || key === "jpy" || key === "yen") return "yen";
+  if (key === "cny" || key === "yuan" || key === "rmb") return "yuan";
+  if (key === "rm" || key === "myr" || key === "ringgit") return "ringgit";
+  if (key === "sgd" || key === "s$") return "dolar Singapura";
+  if (key === "aud" || key === "a$") return "dolar Australia";
+  if (key === "hkd" || key === "hk$") return "dolar Hong Kong";
+  if (key === "krw" || key === "won" || key === "₩") return "won";
+  if (key === "thb" || key === "baht" || key === "฿") return "baht";
+  if (key === "vnd" || key === "dong" || key === "₫") return "dong";
+  if (key === "php" || key === "peso" || key === "₱") return "peso";
+  if (key === "inr" || key === "rupee" || key === "₹") return "rupee";
+  if (key === "chf" || key === "franc") return "franc";
+  if (key === "twd" || key === "nt$") return "dolar Taiwan";
   return "";
+}
+function paste9CurrencyCaptionPrefix(prefix) {
+  var key = String(prefix || "").trim().toLowerCase();
+  if (!paste9CurrencyWord(prefix)) return prefix || "";
+  if (key === "rp" || key === "rp." || key === "idr" || key === "rupiah") return "Rp";
+  if (key === "€" || key === "eur" || key === "euro") return "€";
+  if (key === "£" || key === "gbp" || key === "pound") return "£";
+  if (key === "¥" || key === "jpy" || key === "yen" || key === "cny" || key === "yuan" || key === "rmb") return "¥";
+  if (key === "rm" || key === "myr" || key === "ringgit") return "RM";
+  if (key === "sgd" || key === "s$") return "S$";
+  if (key === "aud" || key === "a$") return "A$";
+  if (key === "hkd" || key === "hk$") return "HK$";
+  if (key === "krw" || key === "won" || key === "₩") return "₩";
+  if (key === "thb" || key === "baht" || key === "฿") return "฿";
+  if (key === "vnd" || key === "dong" || key === "₫") return "₫";
+  if (key === "php" || key === "peso" || key === "₱") return "₱";
+  if (key === "inr" || key === "rupee" || key === "₹") return "₹";
+  if (key === "twd" || key === "nt$") return "NT$";
+  return "$";
+}
+/* Suffix satuan tidak boleh menyelundupkan kata mata uang ke semua
+   klip (mis. " rupiah/ton" atau " IDR/ton"): bagian mata uangnya
+   dibuang dari narasi/caption, satuan per-...-nya dipertahankan.
+   Sebutan mata uang hanya datang dari pilihan random per klip. */
+function paste9NarrationSuffix(suffix) {
+  var text = String(suffix || "");
+  text = text.replace(/(^|[\s\/])(rupiah|idr|rp\.?|dolar(?:\s+singapura|\s+australia|\s+hong\s+kong|\s+taiwan)?|dollar|usd|us\$|s\$|a\$|hk\$|nt\$|euro|eur|pound|gbp|yen|jpy|yuan|cny|rmb|ringgit|myr|rm|sgd|aud|hkd|twd|won|krw|baht|thb|dong|vnd|peso|php|rupee|inr|franc|chf)(?=$|[\s\/])/gi, "$1");
+  text = text.replace(/[$€£¥₩฿₫₱₹]/g, "");
+  text = text.replace(/\s+/g, " ").replace(/\s+\//g, "/").replace(/\/\s+/g, "/")
+    .replace(/^\/+$/, "").trim();
+  if (!text) return "";
+  return text.charAt(0) === "/" ? text : " " + text;
 }
 function paste9TemplateSpoken(value, prefix, suffix, showCurrency) {
   var currencyWord = paste9CurrencyWord(prefix);
   if (!currencyWord) return paste9TemplateValue(value, prefix, suffix);
-  var spokenSuffix = paste9SpokenSuffix(suffix);
+  var spokenSuffix = paste9SpokenSuffix(paste9NarrationSuffix(suffix));
   var parts = paste9TemplateParts(value);
   var base = parts ? parts.text + " " + parts.word
     : paste9FormatValue(value, "", "");
@@ -2762,6 +2805,13 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   var n = points.length;
   var title = context.title || "";
   var topic = paste9TopicName(title, context.topicText);
+  /* Topik yang namanya sendiri kata mata uang (mis. "rupiah") tidak
+     ikut disebut di hook/outro, biar sebutan mata uang murni dari
+     pilihan random per klip, bukan bocor di luar hitungan. */
+  if (/\b(rupiah|idr|rp|dolar|dollar|usd|euro|eur|pound|gbp|yen|jpy|yuan|cny|ringgit|myr|won|krw|baht|thb|dong|vnd|peso|php|rupee|inr|franc|chf)\b/i.test(topic)) {
+    topic = "data ini";
+  }
+  unitSuffix = paste9NarrationSuffix(unitSuffix);
   var isPrice = /^harga/i.test(title) || /^(rp|\$|€|£)$/i.test(String(unitPrefix || "").trim()) ||
     /^\/(liter|kg|ton|gram|ons|barel|unit)$/i.test(String(unitSuffix || "").trim());
   var subject = isPrice ? "harganya" : "nilainya";
@@ -2935,6 +2985,56 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     }
   }
   var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
+  /* Sebutan mata uang random kira-kira 30% klip (outro tidak ikut):
+     hook, penutup, ATH/ATL, dan klip tengah semua boleh kebagian,
+     ATH/ATL dan ujung-ujungnya sedikit lebih berpeluang, tapi tidak
+     pernah semua klip dan tidak runtut berurutan. Urutan peluangnya
+     pseudo-random deterministik (hash FNV-1a dari isi dataset +
+     tanggal/nilai klip), jadi stabil per dataset/klip dan tidak
+     berubah tiap reload; dataset lain dapat pola random lain. */
+  var currencyClips = {};
+  if (paste9CurrencyWord(unitPrefix) && indices.length) {
+    var clipCount = indices.length;
+    var currencyTarget = 1;
+    for (var ct = 1; ct < clipCount; ct += 1) {
+      if (Math.abs(ct / clipCount - 0.3) <
+          Math.abs(currencyTarget / clipCount - 0.3)) currencyTarget = ct;
+    }
+    var currencySeed = title + "|" + unitPrefix + "|" + unitSuffix + "|" +
+      points.map(function (pt) { return pt.date + ":" + pt.value; }).join(",");
+    function currencyRank(pos) {
+      var idx = indices[pos];
+      var text = currencySeed + "|" + pos + "|" + points[idx].date +
+        ":" + points[idx].value;
+      var hash = 2166136261;
+      for (var hi = 0; hi < text.length; hi += 1) {
+        hash ^= text.charCodeAt(hi);
+        hash = Math.imul(hash, 16777619);
+      }
+      var rank = (hash >>> 0) / 4294967296;
+      if (idx === maxIdx || idx === minIdx) rank -= 0.18;
+      if (pos === 0 || pos === clipCount - 1) rank -= 0.08;
+      return rank;
+    }
+    var currencyOrder = indices.map(function (idx, pos) { return pos; })
+      .sort(function (a, b) { return currencyRank(a) - currencyRank(b); });
+    var currencyPicked = 0;
+    currencyOrder.forEach(function (pos) {
+      if (currencyPicked >= currencyTarget) return;
+      if (currencyClips[pos - 1] || currencyClips[pos + 1]) return;
+      currencyClips[pos] = true;
+      currencyPicked += 1;
+    });
+    /* Cadangan kalau target belum tercapai tanpa runtut (klip sangat
+       sedikit): isi sisa dari urutan yang sama, tetap tidak semua. */
+    if (currencyPicked < currencyTarget) {
+      currencyOrder.forEach(function (pos) {
+        if (currencyPicked >= currencyTarget || currencyClips[pos]) return;
+        currencyClips[pos] = true;
+        currencyPicked += 1;
+      });
+    }
+  }
   var spanYears = Math.round(spanMs / 31557600000);
   var shortSuffix = String(unitSuffix || "").charAt(0) === "/" ? "" : unitSuffix;
   var prevDirection = 0;
@@ -2947,16 +3047,18 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     var direction = pct > 0.04 ? 1 : pct < -0.04 ? -1 : 0;
     var ratioStart = points[0].value > 0 && pt.value > 0
       ? pt.value / points[0].value : 0;
-    /* Mata uang lengkap hanya di hook dan rekor (penutup ikut lengkap
-       kalau rekornya di awal atau justru di penutup); klip lain cukup
-       angka + skala. Satuan per-... hanya di hook. */
-    var showCurrency = pos === 0 || idx === maxIdx ||
-      (maxIdx === 0 && pos === indices.length - 1);
+    /* Mata uang lengkap hanya di klip pilihan random di atas; klip
+       lain cukup angka + skala. Caption mengikuti klip yang sama:
+       awalan Rp hanya muncul kalau ucapannya menyebut rupiah.
+       Satuan per-... hanya di hook. */
+    var showCurrency = !!currencyClips[pos];
     var valFull = paste9TemplateSpoken(pt.value, unitPrefix, unitSuffix, showCurrency);
     var valShort = paste9TemplateSpoken(pt.value, unitPrefix, shortSuffix, showCurrency);
     var approxShort = paste9TemplateApproxSpoken(pt.value, unitPrefix, shortSuffix, showCurrency);
     var capShort = paste9TemplateValue(pt.value,
-      paste9CurrencyWord(unitPrefix) && !showCurrency ? "" : unitPrefix,
+      paste9CurrencyWord(unitPrefix)
+        ? (showCurrency ? paste9CurrencyCaptionPrefix(unitPrefix) : "")
+        : unitPrefix,
       shortSuffix);
     var role, spoken, caption;
     if (pos === 0) {
@@ -3060,6 +3162,7 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
       id: "paste-" + pt.date + "-" + idx, date: pt.date,
       caption: caption, displayCaption: caption,
       spokenText: spoken, role: role, hold: hold,
+      currencyMention: showCurrency,
       template: "pertamax",
       captionFollowSpeech: true, story: false,
       durationSeconds: nar9TypedDuration(spoken),
@@ -3082,7 +3185,7 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   });
   return {
     language: "id", autoGenerated: true, template: "pertamax",
-    story: false, version: 6,
+    story: false, version: 7,
     script: clips.map(function (clip) { return clip.spokenText; }).join(" "),
     clips: clips
   };
