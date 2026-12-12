@@ -10,11 +10,6 @@
       "file": "emas.json",
       "slug": "emas",
       "title": "Harga Emas"
-    },
-    {
-      "file": "subscriber-cristiano-ronaldo.json",
-      "slug": "subscriber-cristiano-ronaldo",
-      "title": "Subscriber Cristiano Ronaldo"
     }
   ],
   "schemaVersion": 1
