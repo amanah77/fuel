@@ -575,7 +575,7 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
      durasi memakai audio asli Google/custom bila ada, jadi suara
      tidak bertumpuk. Timeline yang sama dipakai preview dan ekspor. */
   function gapAfter(i) {
-    return (clips[i].hold || clips[i + 1].role === "outro") ? 0.12 : 0.08;
+    return (clips[i].hold || clips[i + 1].role === "outro") ? 0.22 : 0.16;
   }
   var gaps = [];
   var lead = clips[0].ms > startMs
@@ -1776,17 +1776,6 @@ function nar9Panel(props) {
                 c.jsx("button", {
                   type: "button",
                   disabled: props.disabled || rowBusy || !clip.typedText || !clip.typedText.trim(),
-                  onClick: function () { generateGoogle(clip); },
-                  style: Object.assign({}, pill, {
-                    background: "var(--accent-bright)", color: "var(--on-accent)",
-                    borderColor: "var(--accent)",
-                    opacity: (props.disabled || rowBusy || !clip.typedText || !clip.typedText.trim()) ? 0.55 : 1
-                  }),
-                  children: generating ? t.googleGenerating : t.googleGenerate
-                }),
-                c.jsx("button", {
-                  type: "button",
-                  disabled: props.disabled || rowBusy || !clip.typedText || !clip.typedText.trim(),
                   onClick: function () { previewTyped(clip); }, style: pill,
                   children: previewId === "typed:" + clip.id ? t.stop : t.typedListen
                 }),
@@ -1849,104 +1838,6 @@ function nar9Panel(props) {
           opacity: (!props.canPlay || props.disabled) ? 0.5 : 1
         },
         children: t.play
-      }),
-      c.jsxs("div", {
-        style: {
-          marginTop: 12, border: "1.5px solid var(--border)", borderRadius: 16,
-          padding: "12px 14px", background: "var(--bg)"
-        },
-        children: [
-          c.jsx("div", { style: { fontWeight: 800 }, children: t.googleTitle }),
-          c.jsxs("div", {
-            style: { display: "flex", flexWrap: "wrap", alignItems: "end", gap: 8, marginTop: 8 },
-            children: [
-              c.jsxs("div", { style: { flex: "1 1 190px", minWidth: 0 }, children: [
-                c.jsx("label", {
-                  htmlFor: "nar-google-pin",
-                  style: { display: "block", fontSize: "0.8rem", fontWeight: 700, color: "var(--dim)", marginBottom: 4 },
-                  children: t.googlePinLabel
-                }),
-                c.jsx("input", {
-                  id: "nar-google-pin",
-                  ref: pinRef,
-                  type: "password",
-                  autoComplete: "off",
-                  value: googlePin,
-                  placeholder: t.googlePinPlaceholder,
-                  "aria-label": t.googlePinLabel,
-                  disabled: props.disabled || batch.running,
-                  onChange: function (e) { changePin(e.target.value); },
-                  style: {
-                    width: "100%", boxSizing: "border-box", minHeight: 44, borderRadius: 12,
-                    border: "1.5px solid var(--border)", background: "var(--surface)",
-                    color: "var(--text)", padding: "9px 12px", fontSize: "1rem"
-                  }
-                })
-              ]}),
-              c.jsx("button", {
-                type: "button", disabled: props.disabled || batch.running || !googlePin,
-                onClick: clearPin,
-                style: Object.assign({}, pill, {
-                  minHeight: 44, color: "var(--bad)", borderColor: "var(--bad)",
-                  opacity: (props.disabled || !googlePin) ? 0.45 : 1
-                }),
-                children: t.googleClearPin
-              })
-            ]
-          }),
-          c.jsx("p", {
-            className: "mt-2 text-sm leading-snug text-[var(--dim)]",
-            children: t.googlePinHint + (googlePin ? " " + t.googlePinSaved : "")
-          }),
-          c.jsxs("div", {
-            style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 12 },
-            children: [
-              c.jsx("button", {
-                type: "button",
-                disabled: props.disabled || batch.running || !!busy || googleQueueCount === 0,
-                onClick: function () { generateAllGoogle(); },
-                style: {
-                  flex: "1 1 220px", minHeight: 48, borderRadius: 999, border: "none",
-                  background: "var(--accent-bright)", color: "var(--on-accent)",
-                  fontWeight: 850, fontSize: "0.98rem", cursor: "pointer",
-                  boxShadow: "0 8px 20px rgba(247,147,26,0.35)",
-                  opacity: (props.disabled || batch.running || busy || googleQueueCount === 0) ? 0.5 : 1
-                },
-                children: batch.running
-                  ? t.googleAllProgress.replace("{done}", String(batch.done))
-                      .replace("{total}", String(batch.total))
-                      .replace("{current}", batch.current || "…")
-                  : t.googleGenerateAll + (googleQueueCount ? " (" + googleQueueCount + ")" : "")
-              }),
-              batch.running ? c.jsx("button", {
-                type: "button",
-                onClick: function () { batchCancelRef.current = true; },
-                style: Object.assign({}, pill, {
-                  minHeight: 48, color: "var(--bad)", borderColor: "var(--bad)"
-                }),
-                children: t.googleAllStop
-              }) : null
-            ]
-          }),
-          batch.running ? c.jsx("div", {
-            style: { marginTop: 10, height: 8, overflow: "hidden", borderRadius: 999, background: "var(--border)" },
-            role: "progressbar", "aria-label": t.googleGenerateAll,
-            "aria-valuemin": 0, "aria-valuemax": batch.total, "aria-valuenow": batch.done,
-            children: c.jsx("div", {
-              style: {
-                height: "100%", borderRadius: 999, background: "var(--accent-bright)",
-                width: (batch.total ? Math.round(batch.done / batch.total * 100) : 0) + "%",
-                transition: "width 0.25s ease-out"
-              }
-            })
-          }) : null,
-          c.jsx("p", {
-            className: "mt-2 text-sm leading-snug text-[var(--dim)]",
-            children: googleQueueCount
-              ? t.googleGenerateAllHint.replace("{n}", String(googleQueueCount))
-              : t.googleAllNone
-          })
-        ]
       }),
       status.text ? c.jsx("p", {
         role: status.tone === "error" ? "alert" : "status",
