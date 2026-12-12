@@ -317,7 +317,7 @@ function nar9CaptionChunks(text) {
     return chunkWords.join(" ").replace(/[,;:]$/, "").toUpperCase()
       .replace(/\bRP(?=\d)/g, "Rp").replace(/\.$/, "");
   }
-  if (words.length <= 5) return [tidy(words)];
+  if (words.length <= 3) return [tidy(words)];
   /* Pilih ukuran potongan 3-5 kata dengan penalti terkecil: bonus putus
      di tanda baca, hindari putus setelah kata sambung ("di", "per",
      "sampai") atau sebelum satuan ("juta", "ton"), supaya potongan
@@ -330,12 +330,12 @@ function nar9CaptionChunks(text) {
     if (i >= words.length) return { cost: 0, sizes: [] };
     if (memo[i]) return memo[i];
     var winner = null;
-    for (var size = 3; size <= 5; size += 1) {
+    for (var size = 2; size <= 3; size += 1) {
       var j = i + size;
       if (j > words.length) break;
       var rest = words.length - j;
-      if (rest > 0 && rest < 3) continue;
-      var cost = Math.abs(size - 4) * 0.4;
+      if (rest > 0 && rest < 2) continue;
+      var cost = Math.abs(size - 3) * 0.4;
       if (/[,.;:!?]$/.test(words[j - 1])) cost -= 3;
       for (var m = i; m < j - 1; m += 1) {
         if (/[.!?]$/.test(words[m])) cost += 4;
@@ -352,7 +352,7 @@ function nar9CaptionChunks(text) {
     return winner;
   }
   var plan = best(0);
-  if (!plan) return [tidy(words.slice(0, 5))];
+  if (!plan) return [tidy(words.slice(0, 3))];
   var chunks = [], at = 0;
   plan.sizes.forEach(function (size) {
     chunks.push(tidy(words.slice(at, at + size)));
@@ -506,7 +506,7 @@ function nar9TypedDuration(text) {
    di localStorage browser/perangkat ini. */
 var nar9GoogleTtsUrl = "https://animasi-data-tts.pndmyid.workers.dev/tts";
 var nar9GoogleVoice = "Fenrir";
-var nar9GoogleVoiceVersion = "fenrir-remaja-v2";
+var nar9GoogleVoiceVersion = "fenrir-remaja-v3";
 var nar9GooglePinKey = "animasi-data-google-tts-pin-v1";
 function nar9GooglePinLoad() {
   try { return window.localStorage.getItem(nar9GooglePinKey) || ""; }
@@ -792,6 +792,52 @@ function nar9AudioDuration(file) {
     audio.src = url;
     window.setTimeout(function () { done(0); }, 8000);
   });
+}
+
+async function nar9SpeedAudio(blob, rate) {
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var OC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!AC || !OC || !(rate > 1)) return blob;
+    var probe = new AC();
+    var buffer = await probe.decodeAudioData(await blob.arrayBuffer());
+    if (probe.close) probe.close();
+    var channels = Math.min(2, buffer.numberOfChannels || 1);
+    var frames = Math.max(1, Math.ceil(buffer.length / rate));
+    var offline = new OC(channels, frames, buffer.sampleRate);
+    var source = offline.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = rate;
+    source.connect(offline.destination);
+    source.start(0);
+    var rendered = await offline.startRendering();
+    var length = rendered.length, sampleRate = rendered.sampleRate;
+    var wavBuffer = new ArrayBuffer(44 + length * channels * 2);
+    var view = new DataView(wavBuffer);
+    function writeText(offset, text) {
+      for (var i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+    }
+    writeText(0, "RIFF"); view.setUint32(4, 36 + length * channels * 2, true);
+    writeText(8, "WAVE"); writeText(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+    view.setUint16(22, channels, true); view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * channels * 2, true);
+    view.setUint16(32, channels * 2, true); view.setUint16(34, 16, true);
+    writeText(36, "data"); view.setUint32(40, length * channels * 2, true);
+    var channelData = [];
+    for (var c = 0; c < channels; c += 1) channelData.push(rendered.getChannelData(c));
+    var offset = 44;
+    for (var n = 0; n < length; n += 1) {
+      for (var ch = 0; ch < channels; ch += 1) {
+        var sample = Math.max(-1, Math.min(1, channelData[ch][n] || 0));
+        view.setInt16(offset, sample < 0 ? sample * 32768 : sample * 32767, true);
+        offset += 2;
+      }
+    }
+    return new Blob([wavBuffer], { type: "audio/wav" });
+  } catch (e) {
+    return blob;
+  }
 }
 function nar9DrawCaption(ctx, cap) {
   if (!cap) return;
@@ -1384,7 +1430,7 @@ function nar9Panel(props) {
         body: JSON.stringify({
           text: text, voice: nar9GoogleVoice,
           style: "Suara laki-laki remaja tanggung Indonesia, natural seperti kreator TikTok, " +
-            "antusias dan cerewet mengikuti grafik. Bicara sangat cepat sekitar 1,65 kali tempo normal, tanpa jeda di tengah kalimat, " +
+            "antusias dan cerewet mengikuti grafik. Bicara sangat cepat sekitar 2,35 kali tempo normal, tanpa jeda di tengah kalimat, " +
             "ekspresif, nyambung dari momen sebelumnya, tekanan di angka dan rekor, jeda napas sangat singkat. " +
             "Jangan terdengar perempuan, jangan seperti penyiar berita, jangan robot membaca grafik."
         }),
@@ -1418,6 +1464,7 @@ function nar9Panel(props) {
         throw googleFailure(t.googleInvalidAudio, "invalid");
       }
       var wav = new Blob([blob], { type: "audio/wav" });
+      wav = await nar9SpeedAudio(wav, 1.35);
       var duration = await nar9AudioDuration(wav);
       if (!(duration > 0)) throw googleFailure(t.googleInvalidAudio, "invalid");
       var name = "Google AI TTS — Fenrir remaja.wav";

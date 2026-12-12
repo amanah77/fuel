@@ -215,7 +215,7 @@ async function tts(request, env) {
   if (!env.GEMINI_API_KEY) return json({ error: "Secret GEMINI_API_KEY belum dipasang." }, 500);
   const model = env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts";
   const style = cleanText(body?.style, 300) ||
-    "Young Indonesian male late-teen TikTok creator, natural, enthusiastic and chatty; very fast-paced about 1.65x, no pauses inside sentences, expressive, very short breaths; not female, not a news announcer";
+    "Young Indonesian male late-teen TikTok creator, natural, enthusiastic and chatty; very fast-paced about 2.35x, no pauses inside sentences, expressive, very short breaths; not female, not a news announcer";
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
