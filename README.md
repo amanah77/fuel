@@ -16,6 +16,16 @@ Rp18.000), input manual/tempel/CSV, ekspor video MP4 60 fps dan gambar
 - `assets/datasets/index.json` — daftar dataset yang dimuat web app.
 - `assets/datasets/bitcoin.json` — dataset Bitcoin 2009–2026 (868 titik),
   lengkap dengan metadata, catatan sumber, dan pengaturan default.
+- `assets/datasets/pertamax.json` — dataset Pertamax RON 92 2000–2026
+  (35 titik), lengkap dengan trial narasi Bahasa Indonesia: 7 klip suara
+  tertanam sebagai data URI base64 di field `narration` (caption besar di
+  bawah, musik latar WebAudio pelan yang mengecil saat narator bicara, hook
+  di 3 detik pertama). Karena tertanam di JSON, narasi ikut bekerja di
+  GitHub Pages dan file standalone offline. Mode narasi memakai tempo
+  khusus sekitar 41 detik supaya klip tidak bertumpuk, dan hasil ekspor
+  video 720×1280 berisi audio narasi+musik serta caption terbakar.
+- `assets/logos/bitcoin.svg` dan `assets/logos/pertamax.svg` — logo dot
+  bawaan (koin Bitcoin lucu dan tetes Pertamax 92).
 - `assets/standalone.html` — halaman unduh file standalone & backup. Halaman
   ini tidak ditautkan dari halaman utama, jadi pengunjung biasa tidak
   melihatnya (bukan proteksi password: yang tahu URL-nya tetap bisa membuka).
