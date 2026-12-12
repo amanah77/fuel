@@ -305,6 +305,68 @@ function nar9ShortCaption(text) {
   while (out.length > 29 && out.indexOf(" ") > 0) out = out.slice(0, out.lastIndexOf(" "));
   return out.toUpperCase() + "!";
 }
+/* Caption mengikuti suara: teks yang dibacakan dipecah jadi potongan
+   3-5 kata yang berganti seiring klip berjalan (dibobotkan per kata,
+   jadi tanpa timing kata asli pun tetap seirama). Bukan slogan reaksi
+   terpisah. Potongan diusahakan putus di tanda baca. */
+function nar9CaptionChunks(text) {
+  var clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [""];
+  var words = clean.split(" ");
+  function tidy(chunkWords) {
+    return chunkWords.join(" ").replace(/[,;:]$/, "").toUpperCase()
+      .replace(/\bRP(?=\d)/g, "Rp").replace(/\.$/, "");
+  }
+  if (words.length <= 5) return [tidy(words)];
+  /* Pilih ukuran potongan 3-5 kata dengan penalti terkecil: bonus putus
+     di tanda baca, hindari putus setelah kata sambung ("di", "per",
+     "sampai") atau sebelum satuan ("juta", "ton"), supaya potongan
+     terasa seperti frasa yang diucapkan, bukan potongan acak. */
+  var funcEnd = { di: 1, ke: 1, dari: 1, per: 1, sampai: 1, yang: 1, dan: 1, atau: 1, masih: 1, hampir: 1, sekitar: 1, tembus: 1 };
+  var unitWord = { juta: 1, miliar: 1, triliun: 1, ribu: 1, ton: 1, liter: 1, kg: 1, gram: 1, ons: 1, persen: 1 };
+  function bare(word) { return String(word || "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
+  var memo = {};
+  function best(i) {
+    if (i >= words.length) return { cost: 0, sizes: [] };
+    if (memo[i]) return memo[i];
+    var winner = null;
+    for (var size = 3; size <= 5; size += 1) {
+      var j = i + size;
+      if (j > words.length) break;
+      var rest = words.length - j;
+      if (rest > 0 && rest < 3) continue;
+      var cost = Math.abs(size - 4) * 0.4;
+      if (/[,.;:!?]$/.test(words[j - 1])) cost -= 3;
+      for (var m = i; m < j - 1; m += 1) {
+        if (/[.!?]$/.test(words[m])) cost += 4;
+      }
+      if (funcEnd[bare(words[j - 1])]) cost += 4;
+      if (j < words.length && unitWord[bare(words[j])]) cost += 4;
+      if (i > 0 && (funcEnd[bare(words[i])] || unitWord[bare(words[i])])) cost += 1.5;
+      var tail = best(j);
+      if (!tail) continue;
+      cost += tail.cost;
+      if (!winner || cost < winner.cost) winner = { cost: cost, sizes: [size].concat(tail.sizes) };
+    }
+    memo[i] = winner;
+    return winner;
+  }
+  var plan = best(0);
+  if (!plan) return [tidy(words.slice(0, 5))];
+  var chunks = [], at = 0;
+  plan.sizes.forEach(function (size) {
+    chunks.push(tidy(words.slice(at, at + size)));
+    at += size;
+  });
+  return chunks;
+}
+function nar9ChunkWeights(chunks) {
+  return chunks.map(function (chunk) {
+    return chunk.split(/\s+/).filter(Boolean).reduce(function (sum, word) {
+      return sum + (/\d/.test(word) ? 1.6 : word.length > 9 ? 1.3 : 1);
+    }, 0) || 1;
+  });
+}
 function nar9Clips(narration, custom, typed) {
   if (!narration || !Array.isArray(narration.clips)) return [];
   custom = custom || {};
@@ -320,14 +382,26 @@ function nar9Clips(narration, custom, typed) {
       var builtinCaption = nar9CaptionText(clip.displayCaption || clip.caption || "");
       var builtinSpoken = String(
         clip.spokenText || clip.text || clip.teks || (autoTyped ? clip.caption : "") || ""
-      ).trim().slice(0, 160);
+      ).trim().slice(0, 240);
       var override = typed[id];
       var overrideText = typeof override === "string" ? override
         : override && typeof override.text === "string" ? override.text : "";
       var overrideCaption = override && typeof override === "object" &&
         typeof override.caption === "string" ? override.caption : "";
-      var typedText = (overrideText.trim() ? overrideText : builtinSpoken).slice(0, 160);
-      var caption = overrideCaption.trim() ? nar9CaptionText(overrideCaption)
+      var typedText = (overrideText.trim() ? overrideText : builtinSpoken).slice(0, 240);
+      /* Klip cerita: caption mengikuti teks yang dibacakan dalam potongan
+         3-5 kata. Caption custom pengguna (yang beda dari bawaan) tetap
+         dihormati dan ikut dipecah. Klip bawaan lama (mis. Pertamax,
+         tanpa teks bacaan) caption-nya tetap utuh seperti sebelumnya. */
+      var followSpeech = !!(clip.captionFollowSpeech || clip.story ||
+        (narration && narration.story)) && !!typedText.trim();
+      var customCaption = overrideCaption.trim() &&
+        overrideCaption.trim() !== builtinCaption ? overrideCaption.trim().slice(0, 80) : "";
+      var captionChunks = followSpeech
+        ? nar9CaptionChunks(customCaption || typedText)
+        : null;
+      var caption = followSpeech ? captionChunks[0]
+        : customCaption ? nar9CaptionText(customCaption)
         : typeof override === "string" && override.trim() && override.trim() !== builtinSpoken
           ? nar9ShortCaption(override)
           : builtinCaption;
@@ -350,6 +424,13 @@ function nar9Clips(narration, custom, typed) {
         ms: Dn(clip.date),
         caption: caption,
         displayCaption: caption,
+        captionChunks: captionChunks,
+        captionWeights: captionChunks ? nar9ChunkWeights(captionChunks) : null,
+        captionSummary: captionChunks ? captionChunks.join(" · ") : caption,
+        captionFollowSpeech: followSpeech,
+        customCaption: customCaption,
+        role: clip.role || null,
+        hold: !!clip.hold,
         builtinCaption: builtinCaption,
         builtinSpoken: builtinSpoken,
         spokenText: typedText,
@@ -390,21 +471,24 @@ function nar9TypedSave(datasetKey, clipId, text) {
     if (!all || typeof all !== "object") all = {};
     if (!all[datasetKey] || typeof all[datasetKey] !== "object") all[datasetKey] = {};
     if (text && typeof text === "object") {
-      var spoken = String(text.text || "").slice(0, 160);
-      var display = nar9CaptionText(text.caption || "");
+      var spoken = String(text.text || "").slice(0, 240);
+      var display = String(text.caption || "").replace(/\s+/g, " ").trim().slice(0, 80);
       if (spoken.trim() || display.trim()) {
         all[datasetKey][clipId] = { text: spoken, caption: display };
       } else delete all[datasetKey][clipId];
-    } else if (text) all[datasetKey][clipId] = String(text).slice(0, 160);
+    } else if (text) all[datasetKey][clipId] = String(text).slice(0, 240);
     else delete all[datasetKey][clipId];
     window.localStorage.setItem(nar9TypedKey, JSON.stringify(all));
   } catch (e) {}
 }
 function nar9TypedDuration(text) {
+  /* Estimasi tempo ngobrol santai (~2,6 kata/detik). Begitu swara
+     Google/custom digenerate, durasi audio aslinya yang dipakai
+     timeline, jadi jadwal tidak pernah bertumpuk. */
   var clean = String(text || "").trim();
   var words = clean ? clean.split(/\s+/).length : 0;
   if (!words) return 1.4;
-  return Math.min(4.5, Math.max(1.4, words / 2.6 + 0.15));
+  return Math.min(8, Math.max(1.2, words / 2.6 + 0.1));
 }
 /* --- Google Gemini TTS lewat Cloudflare Worker ---
    Endpoint publik ini tidak membawa secret apa pun. GEMINI_API_KEY hanya
@@ -450,8 +534,8 @@ function nar9Speak(text, offsetSeconds, durationSeconds, onDone) {
   }
   var utter = new window.SpeechSynthesisUtterance(spoken);
   utter.lang = "id-ID";
-  utter.rate = 1.06;
-  utter.pitch = 1.12;
+  utter.rate = 1.0;
+  utter.pitch = 1.0;
   utter.volume = 1;
   var voice = nar9PickVoice();
   if (voice) { utter.voice = voice; utter.lang = voice.lang || "id-ID"; }
@@ -467,18 +551,23 @@ function nar9Speak(text, offsetSeconds, durationSeconds, onDone) {
 function nar9Timeline(clips, startMs, endMs, baseSeconds) {
   if (!clips.length || endMs <= startMs) return null;
   var span = endMs - startMs;
-  /* Jadwal rapat buat FYP: klip mulai tepat saat dot tiba di momennya,
-     dot merayap pelan di dekat momen itu selama 58% interval klip
-     (cuma 10% jarak tanggal berikutnya), lalu jalan ke momen
-     berikutnya dan tiba persis saat klip berikutnya mulai. Jeda antar
-     akhir suara dan klip berikutnya cuma 0,15-0,18 detik. Durasi klip
-     memakai durasi audio asli bila ada; sebelum generate, estimasinya
-     rapat (2,6 kata/detik + 0,15), jadi tidak ada dead air panjang. */
+  /* Jadwal mengikuti irama cerita: kalimat mulai tepat saat dot tiba
+     di momennya, dot berhenti sebentar di momen itu (lebih lama di
+     rekor/momen besar), lalu berjalan mulus ke momen berikutnya dan
+     tiba persis saat kalimat berikutnya mulai. Jeda antar kalimat
+     cuma napas alami 0,12 detik (0,18 setelah momen besar / sebelum
+     outro), jadi tidak ada dead air dan suara tidak bertumpuk.
+     Durasi klip memakai durasi audio asli bila ada. Dataset bawaan
+     non-cerita (Pertamax) memakai pacing lamanya persis. */
   var dupStep = Math.max(1, span / 2000);
   for (var d = clips.length - 2; d >= 0; d -= 1) {
     if (clips[d].ms >= clips[d + 1].ms) clips[d].ms = clips[d + 1].ms - dupStep;
   }
+  var storyTimeline = clips.some(function (clip) { return clip.captionFollowSpeech; });
   function gapAfter(i) {
+    if (storyTimeline) {
+      return (clips[i].hold || clips[i + 1].role === "outro") ? 0.18 : 0.12;
+    }
     var years = Math.max(0, (clips[i + 1].ms - clips[i].ms) / 31557600000);
     return years >= 4 ? 0.18 : 0.15;
   }
@@ -505,8 +594,13 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
     addKnot(times[idx], clip.ms);
     var next = clips[idx + 1];
     if (next && next.ms > clip.ms) {
-      addKnot(times[idx] + (times[idx + 1] - times[idx]) * 0.58,
-        clip.ms + (next.ms - clip.ms) * 0.1);
+      var interval = times[idx + 1] - times[idx];
+      var holdFrac = storyTimeline
+        ? (clip.hold ? 0.5 : clip.role === "opening" ? 0.42 : 0.34)
+        : 0.58;
+      var creepFrac = storyTimeline ? (clip.hold ? 0.05 : 0.1) : 0.1;
+      addKnot(times[idx] + interval * holdFrac,
+        clip.ms + (next.ms - clip.ms) * creepFrac);
     } else if (!next && clip.ms < endMs) {
       addKnot(times[idx] + clip.duration * 0.55,
         clip.ms + (endMs - clip.ms) * 0.1);
@@ -547,7 +641,28 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds) {
     var elapsed = t - times[idx];
     var allowed = clips[idx].duration + (idx < last ? gaps[idx] : 0.35);
     if (elapsed > allowed) return null;
-    return { clip: clips[idx], index: idx, elapsed: elapsed, hook: idx === 0 };
+    var clip = clips[idx];
+    var chunks = clip.captionChunks && clip.captionChunks.length
+      ? clip.captionChunks : [clip.caption];
+    var weights = clip.captionWeights && clip.captionWeights.length === chunks.length
+      ? clip.captionWeights : chunks.map(function () { return 1; });
+    var totalWeight = weights.reduce(function (a, b) { return a + b; }, 0) || 1;
+    var frac = clip.duration > 0 ? Math.min(1, elapsed / clip.duration) : 1;
+    var chunkIndex = chunks.length - 1, chunkStart = 0, acc = 0;
+    for (var c = 0; c < chunks.length; c += 1) {
+      var nextAcc = acc + weights[c] / totalWeight;
+      if (frac < nextAcc || c === chunks.length - 1) {
+        chunkIndex = c; chunkStart = acc; break;
+      }
+      acc = nextAcc;
+    }
+    return {
+      clip: clip, index: idx, elapsed: elapsed,
+      hook: idx === 0 && chunkIndex === 0,
+      text: chunks[chunkIndex], chunkIndex: chunkIndex,
+      chunkCount: chunks.length,
+      chunkElapsed: Math.max(0, elapsed - chunkStart * clip.duration)
+    };
   }
   return {
     clips: clips, times: times, gaps: gaps, total: total, chartEnd: chartEnd,
@@ -634,18 +749,20 @@ function nar9AudioDuration(file) {
 }
 function nar9DrawCaption(ctx, cap) {
   if (!cap) return;
-  var captionLen = String(cap.clip.caption || "").length;
-  var size = cap.hook ? 66 : captionLen <= 18 ? 62 : captionLen <= 26 ? 56 : 50;
+  var captionText = String(cap.text || cap.clip.caption || "");
+  var captionLen = captionText.length;
+  var size = cap.hook ? 66 : captionLen <= 18 ? 64 : captionLen <= 26 ? 58 : 52;
   var font = '"IBM Plex Sans", system-ui, sans-serif';
   ctx.save();
   ctx.font = "800 " + size + "px " + font;
-  var lines = Ng(ctx, cap.clip.caption, 580, 2);
+  var lines = Ng(ctx, captionText, 580, 2);
   var lineH = Math.round(size * 1.16);
   var w = 632, x = (720 - w) / 2;
   var h = lines.length * lineH + 40;
   var y = 1058 - h;
-  var pop = cap.elapsed < 0.35 ? 0.92 + 0.08 * (cap.elapsed / 0.35) : 1;
-  ctx.globalAlpha = Math.min(1, cap.elapsed / 0.12 + 0.15);
+  var chunkElapsed = cap.chunkElapsed != null ? cap.chunkElapsed : cap.elapsed;
+  var pop = chunkElapsed < 0.3 ? 0.94 + 0.06 * (chunkElapsed / 0.3) : 1;
+  ctx.globalAlpha = Math.min(1, chunkElapsed / 0.1 + 0.2);
   ctx.translate(360, y + h / 2);
   ctx.scale(pop, pop);
   ctx.translate(-360, -(y + h / 2));
@@ -896,23 +1013,23 @@ async function nar9RenderMix(opts) {
 var nar9Strings = {
   id: {
     title: "Narasi & musik",
-    body: "Narator yang semangat dan cerewet mengikuti grafik, caption besar di bawah, dan musik latar pelan yang mengecil saat narator bicara. Ikut masuk ke ekspor video & gambar. Suara tiap klip bisa diganti pakai rekamanmu sendiri.",
+    body: "Satu cerita nyambung mengikuti grafik: intro, perjalanan naik-turunnya, sampai outro pertanyaan. Caption besar di bawah mengikuti kata yang dibacakan (3–5 kata sekali tampil), dan musik latar pelan mengecil saat narator bicara. Ikut masuk ke ekspor video & gambar.",
     narration: "Narasi", captions: "Caption", music: "Musik",
     play: "▶ Putar dari awal dengan narasi",
     locked: "Suara mulai setelah kamu menekan tombol putar (aturan browser). Caption tetap tampil dari awal.",
     tempo: "Mode narasi memakai tempo khusus sekitar {duration} detik supaya suara tidak bertumpuk; pilihan kecepatan berlaku saat narasi & caption mati.",
     exportAudioFail: "Browser ini tidak bisa membuat audio ekspor, jadi video tidak dibuat supaya tidak bisu. Coba Chrome/Edge terbaru ya.",
-    clips: "Klip narasi", clipsCustom: "{n} custom", clipsHint: "Ketik narasi sendiri (jadi caption + suara browser), atau upload MP3, WAV, M4A, atau OGG untuk mengganti suara klip. Prioritas suara: upload custom, lalu ketikan, lalu bawaan. Tersimpan di perangkat ini dan tetap dipakai setelah dataset diperbarui.", custom: "Custom", builtin: "Bawaan", upload: "Upload audio", preview: "▶ Dengar", stop: "■ Stop", removeCustom: "Balik bawaan", customSaved: "Audio custom tersimpan di perangkat ini.", customRemoved: "Kembali memakai suara bawaan.", uploadFail: "File itu tidak bisa dibaca sebagai audio. Coba MP3, WAV, M4A, atau OGG ya.", previewFail: "Audio tidak bisa diputar di browser ini.", seconds: "dtk", typed: "Ketikan", typedLabel: "Teks yang dibacakan (suara Google/browser)", typedPlaceholder: "Ketik narasimu di sini… kosongkan untuk balik bawaan", typedListen: "▶ Dengar ketikan", typedClear: "Hapus ketikan", typedCleared: "Ketikan dihapus, kembali ke narator bawaan.", typedFail: "Suara browser tidak tersedia di browser ini.", typedNote: "Ketikan jadi caption dan dibacakan suara browser saat diputar. Di video ekspor, caption ketikan ikut terbakar, tapi suara browser tidak bisa direkam ke file — klip ketikan di ekspor hanya caption + musik. Upload MP3 sendiri kalau suaranya harus ikut ekspor.",
+    clips: "Klip narasi", clipsCustom: "{n} custom", clipsHint: "Ketik narasi sendiri (jadi caption + suara browser), atau upload MP3, WAV, M4A, atau OGG untuk mengganti suara klip. Prioritas suara: upload custom, lalu ketikan, lalu bawaan. Tersimpan di perangkat ini dan tetap dipakai setelah dataset diperbarui.", custom: "Custom", builtin: "Bawaan", upload: "Upload audio", preview: "▶ Dengar", stop: "■ Stop", removeCustom: "Balik bawaan", customSaved: "Audio custom tersimpan di perangkat ini.", customRemoved: "Kembali memakai suara bawaan.", uploadFail: "File itu tidak bisa dibaca sebagai audio. Coba MP3, WAV, M4A, atau OGG ya.", previewFail: "Audio tidak bisa diputar di browser ini.", seconds: "dtk", typed: "Ketikan", typedLabel: "Kalimat yang dibacakan (bagian dari cerita, suara Google/browser)", typedPlaceholder: "Ketik narasimu di sini… kosongkan untuk balik bawaan", typedListen: "▶ Dengar ketikan", typedClear: "Hapus ketikan", typedCleared: "Ketikan dihapus, kembali ke narator bawaan.", typedFail: "Suara browser tidak tersedia di browser ini.", typedNote: "Ketikan jadi caption dan dibacakan suara browser saat diputar. Di video ekspor, caption ketikan ikut terbakar, tapi suara browser tidak bisa direkam ke file — klip ketikan di ekspor hanya caption + musik. Upload MP3 sendiri kalau suaranya harus ikut ekspor.",
   },
   en: {
     title: "Narration & music",
-    body: "Energetic, chatty narration follows the chart, with large bottom captions and soft background music that ducks under the voice. Included in video & image exports. You can replace any clip with your own recording.",
+    body: "One connected story follows the chart: intro, the ups and downs, and an outro question. Large bottom captions follow the spoken words (3–5 words at a time), with soft background music that ducks under the voice. Included in video & image exports.",
     narration: "Narration", captions: "Captions", music: "Music",
     play: "▶ Play from the start with narration",
     locked: "Sound starts after you press play (browser rule). Captions show from the start.",
     tempo: "Narration mode uses a special ~{duration}-second tempo so clips never overlap; the speed choice applies when narration & captions are off.",
     exportAudioFail: "This browser can't render export audio, so no silent video was made. Try a recent Chrome/Edge.",
-    clips: "Narration clips", clipsCustom: "{n} custom", clipsHint: "Upload MP3, WAV, M4A, or OGG to replace a clip voice. Saved on this device, kept after dataset updates, and included in exports.", custom: "Custom", builtin: "Built-in", upload: "Upload audio", preview: "▶ Listen", stop: "■ Stop", removeCustom: "Back to built-in", customSaved: "Custom audio saved on this device.", customRemoved: "Back to the built-in voice.", uploadFail: "That file could not be read as audio. Try MP3, WAV, M4A, or OGG.", previewFail: "Audio cannot be played in this browser.", seconds: "s", typed: "Escrito", typedLabel: "Narración escrita (se vuelve subtítulo + voz del navegador)", typedPlaceholder: "Escribe tu narración aquí… bórrala para volver al original", typedListen: "▶ Escuchar texto", typedClear: "Borrar texto", typedCleared: "Texto borrado, de vuelta al narrador original.", typedFail: "La voz del navegador no está disponible en este navegador.", typedNote: "El texto escrito se vuelve subtítulo y lo lee la voz del navegador al reproducir. En el video exportado el subtítulo queda grabado, pero la voz del navegador no se puede grabar en el archivo: los clips escritos se exportan solo con subtítulo + música. Sube tu propio MP3 si la voz debe ir en la exportación.", typed: "Typed", typedLabel: "Spoken text (Google/browser voice)", typedPlaceholder: "Type your narration here… clear it to go back to built-in", typedListen: "▶ Hear typed text", typedClear: "Clear typed text", typedCleared: "Typed text cleared, back to the built-in narrator.", typedFail: "Browser voice is not available in this browser.", typedNote: "Typed text becomes the caption and is read by the browser voice during playback. In exported video the typed caption is burned in, but the browser voice cannot be recorded into the file — typed clips export as caption + music only. Upload your own MP3 if the voice must be in the export.",
+    clips: "Narration clips", clipsCustom: "{n} custom", clipsHint: "Upload MP3, WAV, M4A, or OGG to replace a clip voice. Saved on this device, kept after dataset updates, and included in exports.", custom: "Custom", builtin: "Built-in", upload: "Upload audio", preview: "▶ Listen", stop: "■ Stop", removeCustom: "Back to built-in", customSaved: "Custom audio saved on this device.", customRemoved: "Back to the built-in voice.", uploadFail: "That file could not be read as audio. Try MP3, WAV, M4A, or OGG.", previewFail: "Audio cannot be played in this browser.", seconds: "s", typed: "Escrito", typedLabel: "Narración escrita (se vuelve subtítulo + voz del navegador)", typedPlaceholder: "Escribe tu narración aquí… bórrala para volver al original", typedListen: "▶ Escuchar texto", typedClear: "Borrar texto", typedCleared: "Texto borrado, de vuelta al narrador original.", typedFail: "La voz del navegador no está disponible en este navegador.", typedNote: "El texto escrito se vuelve subtítulo y lo lee la voz del navegador al reproducir. En el video exportado el subtítulo queda grabado, pero la voz del navegador no se puede grabar en el archivo: los clips escritos se exportan solo con subtítulo + música. Sube tu propio MP3 si la voz debe ir en la exportación.", typed: "Typed", typedLabel: "Spoken sentence (part of the story, Google/browser voice)", typedPlaceholder: "Type your narration here… clear it to go back to built-in", typedListen: "▶ Hear typed text", typedClear: "Clear typed text", typedCleared: "Typed text cleared, back to the built-in narrator.", typedFail: "Browser voice is not available in this browser.", typedNote: "Typed text becomes the caption and is read by the browser voice during playback. In exported video the typed caption is burned in, but the browser voice cannot be recorded into the file — typed clips export as caption + music only. Upload your own MP3 if the voice must be in the export.",
   },
   es: {
     title: "Narración y música",
@@ -947,10 +1064,10 @@ var nar9Strings = {
 };
 var nar9GoogleStrings = {
   id: {
-    clipsHint: "Teks yang dibacakan dan caption layar terpisah: teksnya pendek nyambung, caption-nya maksimal sekitar 30 karakter biar kebaca sekilas. Generate swara Google, dengar pakai suara browser, atau upload MP3, WAV, M4A, atau OGG. Prioritas suara: audio Google/upload custom, lalu teks browser, lalu bawaan.",
-    typedNote: "Klik “Generate swara Google” supaya suara Google tersimpan dan ikut video ekspor; tanpa itu, teks hanya dibacakan suara browser saat diputar dan tidak ikut ekspor. Caption layar tetap ikut ekspor.",
-    captionLabel: "Caption layar (pendek, maks 32 karakter)",
-    captionHint: "Caption cuma reaksi singkat, misalnya “NAIK TERUS!” — nilai dan tanggal sudah tampil di grafik.",
+    clipsHint: "Tiap baris adalah satu kalimat dari cerita yang nyambung dengan baris sebelum dan sesudahnya. Edit pakai ikon pensil; caption otomatis mengikuti teks yang dibacakan (3–5 kata sekali tampil) kecuali kamu isi caption sendiri. Generate swara Google, dengar pakai suara browser, atau upload MP3, WAV, M4A, atau OGG. Prioritas suara: audio Google/upload custom, lalu teks browser, lalu bawaan.",
+    typedNote: "Klik “Generate swara Google” supaya suara Google tersimpan dan ikut video ekspor; tanpa itu, teks hanya dibacakan suara browser saat diputar dan tidak ikut ekspor. Caption tetap ikut ekspor. Kalau teks diubah setelah generate, swara Google lama ditandai berubah dan tidak diputar/diekspor sampai digenerate ulang.",
+    captionLabel: "Caption layar sendiri (opsional, maks 80 karakter)",
+    captionHint: "Kosongkan supaya caption mengikuti teks yang dibacakan, tampil 3–5 kata bergantian seiring suara. Isi hanya kalau mau caption yang berbeda dari teksnya.",
     googleTitle: "Google AI TTS",
     googlePinLabel: "APP_PIN Cloudflare",
     googlePinPlaceholder: "Lebokke APP_PIN…",
@@ -986,10 +1103,10 @@ var nar9GoogleStrings = {
     googleQuota: "Kuota utawa rate limit Google lagi kena (429). Enteni sedhela utawa cek kuota/billing project API nang AI Studio, banjur pencet Generate kabeh maneh — klip sing wis dadi ora bakal digenerate ulang."
   },
   en: {
-    clipsHint: "Spoken text and the on-screen caption are separate: short connected speech, and a caption of about 30 characters max so it reads at a glance. Generate a Google voice, hear it with the browser voice, or upload MP3, WAV, M4A, or OGG. Voice priority: Google/uploaded custom audio, then typed browser voice, then built-in.",
-    typedNote: "Click “Generate Google voice” to save the Google voice into the exported video; without it, the text is only read by the browser voice during playback and is not exported. The on-screen caption is still exported.",
-    captionLabel: "On-screen caption (short, max 32 characters)",
-    captionHint: "Keep the caption a quick reaction like “NAIK TERUS!” — the chart already shows the value and date.",
+    clipsHint: "Each row is one sentence of a connected story, flowing into the rows before and after it. Edit with the pencil icon; captions automatically follow the spoken text (3–5 words at a time) unless you write your own caption. Generate a Google voice, hear it with the browser voice, or upload MP3, WAV, M4A, or OGG. Voice priority: Google/uploaded custom audio, then typed browser voice, then built-in.",
+    typedNote: "Click “Generate Google voice” to save the Google voice into the exported video; without it, the text is only read by the browser voice during playback and is not exported. Captions are still exported. If you edit text after generating, the old Google voice is marked changed and is not played/exported until regenerated.",
+    captionLabel: "Your own on-screen caption (optional, max 80 characters)",
+    captionHint: "Leave empty so captions follow the spoken text, showing 3–5 words at a time with the voice. Fill it only for a caption that differs from the text.",
     googleTitle: "Google AI TTS",
     googlePinLabel: "Cloudflare APP_PIN",
     googlePinPlaceholder: "Enter APP_PIN…",
@@ -1218,7 +1335,12 @@ function nar9Panel(props) {
       var response = await fetch(nar9GoogleTtsUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-App-Pin": pin },
-        body: JSON.stringify({ text: text, voice: "Puck" }),
+        body: JSON.stringify({
+          text: text, voice: "Puck",
+          style: "Baca sebagai kreator Indonesia yang lagi cerita santai ke temannya: " +
+            "natural, penasaran, jeda napas alami, antusias hanya di momen besar. " +
+            "Jangan berteriak, jangan terdengar seperti robot membaca grafik."
+        }),
         signal: controller ? controller.signal : undefined
       });
       if (!response.ok) {
@@ -1403,16 +1525,25 @@ function nar9Panel(props) {
               children: et(clip.date, props.lang)
             }),
             c.jsxs("span", {
-              title: clip.caption + " — " + (clip.spokenText || ""),
+              title: clip.captionFollowSpeech
+                ? clip.spokenText + " — Caption: " + clip.captionSummary
+                : clip.caption + " — " + (clip.spokenText || ""),
               style: { flex: "1 1 auto", minWidth: 0, lineHeight: 1.25 },
               children: [
                 c.jsx("span", {
                   style: {
-                    display: "block", fontWeight: 800, overflowWrap: "break-word"
+                    display: "block", fontWeight: clip.captionFollowSpeech ? 650 : 800,
+                    overflowWrap: "break-word"
                   },
-                  children: clip.caption
+                  children: clip.captionFollowSpeech ? clip.spokenText : clip.caption
                 }),
-                clip.spokenText ? c.jsx("span", {
+                clip.captionFollowSpeech ? c.jsx("span", {
+                  style: {
+                    display: "block", fontSize: "0.75rem", color: "var(--dim)",
+                    overflowWrap: "break-word", marginTop: 2
+                  },
+                  children: "Caption: " + clip.captionSummary
+                }) : clip.spokenText ? c.jsx("span", {
                   style: {
                     display: "block", fontSize: "0.8rem", color: "var(--dim)",
                     overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
@@ -1437,7 +1568,8 @@ function nar9Panel(props) {
             c.jsx("button", {
               type: "button",
               disabled: props.disabled,
-              "aria-label": "Edit klip " + et(clip.date, props.lang) + " — " + clip.caption,
+              "aria-label": "Edit klip " + et(clip.date, props.lang) + " — " +
+                (clip.captionFollowSpeech ? clip.spokenText : clip.caption),
               "aria-expanded": isEditing,
               title: "Edit klip",
               onClick: function () { setEditingId(isEditing ? null : clip.id); },
@@ -1496,13 +1628,14 @@ function nar9Panel(props) {
             c.jsx("textarea", {
               id: "nar-typed-" + clip.id,
               value: clip.typedText || "",
-              rows: 2,
-              maxLength: 160,
+              rows: 3,
+              maxLength: 240,
               placeholder: clip.builtinSpoken || t.typedPlaceholder,
               "aria-label": t.typedLabel + " — " + et(clip.date, props.lang),
               disabled: props.disabled || batch.running,
               onChange: function (e) {
-                if (props.onTyped) props.onTyped(clip.id, { text: e.target.value, caption: clip.caption });
+                if (props.onTyped) props.onTyped(clip.id,
+                  { text: e.target.value, caption: clip.customCaption || "" });
               },
               style: {
                 width: "100%", boxSizing: "border-box", borderRadius: 12,
@@ -1514,17 +1647,23 @@ function nar9Panel(props) {
             c.jsx("label", {
               htmlFor: "nar-caption-" + clip.id,
               style: { display: "block", fontSize: "0.8rem", fontWeight: 700, color: "var(--dim)", margin: "10px 0 4px" },
-              children: (t.captionLabel || "Caption layar") + " · " + clip.caption.length + "/32"
+              children: (t.captionLabel || "Caption layar sendiri (opsional)") +
+                ((clip.customCaption || "").length ? " · " + clip.customCaption.length + "/80" : "")
             }),
             c.jsx("input", {
               id: "nar-caption-" + clip.id,
-              value: clip.caption || "",
-              maxLength: 32,
-              placeholder: clip.builtinCaption || "NAIK TERUS!",
+              value: clip.customCaption || "",
+              maxLength: 80,
+              placeholder: clip.captionFollowSpeech
+                ? clip.captionSummary
+                : clip.builtinCaption || "Caption mengikuti teks…",
               "aria-label": (t.captionLabel || "Caption layar") + " — " + et(clip.date, props.lang),
               disabled: props.disabled || batch.running,
               onChange: function (e) {
-                if (props.onTyped) props.onTyped(clip.id, { text: clip.typedText, caption: e.target.value });
+                if (props.onTyped) props.onTyped(clip.id, {
+                  text: clip.hasTypedOverride ? clip.typedText : "",
+                  caption: e.target.value
+                });
               },
               style: {
                 width: "100%", boxSizing: "border-box", borderRadius: 12,
@@ -1755,8 +1894,9 @@ function nar9Panel(props) {
    nilai di panel (default: kolom IDR/Rupiah bila metadata menyebut IDR).
    Angka teks seperti "Rp15.950", "15,95", "1.2M", dan persen ikut terbaca.
    Dataset hasil paste tersimpan di browser (localStorage) seperti dataset
-   manual lain, lengkap dengan naskah narasi antusias yang menyambung
-   (intro hook, reaksi naik/turun/rekor, outro pertanyaan topik sejenis)
+   manual lain, lengkap dengan naskah narasi satu cerita yang menyambung
+   (intro hook, perjalanan naik/turun/rekor, outro pertanyaan topik
+   sejenis; caption 3-5 kata mengikuti teks yang dibacakan)
    yang bisa diedit pensil, digenerate swara Google per klip atau sekaligus,
    diupload MP3, atau dibacakan suara browser. --- */
 function paste9Pad(n) { return String(n).padStart(2, "0"); }
@@ -2350,211 +2490,328 @@ function paste9TopicName(title, topicText) {
   if (!topic || /^dataset hasil paste$/i.test(topic)) return "data ini";
   return topic.charAt(0).toLowerCase() + topic.slice(1);
 }
-function paste9OutroText(title, topicText) {
+function paste9OutroText(title, topicText, topic) {
   var hay = (String(title || "") + " " + String(topicText || "")).toLowerCase();
+  var ask = topic && topic !== "data ini"
+    ? "Nah, menurutmu habis " + topic + ", kita bahas apa? "
+    : "Nah, menurutmu habis ini kita bahas apa? ";
   if (/\b(pertamax|pertalite|bbm|bensin|solar|lpg|gasoline|diesel|fuel)\b/.test(hay)) {
-    return "Nah, lanjut Pertalite, Solar, atau LPG, nih?";
+    return ask + "Pertalite, Solar, atau LPG?";
   }
   if (/\b(bitcoin|ethereum|crypto|kripto|solana|dogecoin)\b/.test(hay)) {
-    return "Nah, lanjut Ethereum, Solana, atau emas, nih?";
+    return ask + "Ethereum, Solana, atau emas?";
   }
   if (/\b(sawit|palm|beras|rice|gula|sugar|kopi|coffee|kakao|cocoa|karet|rubber|gandum|wheat|jagung|corn|kedelai|soybean|pangan|agri\w*)\b/.test(hay)) {
-    if (/\b(sawit|palm)\b/.test(hay)) return "Nah, lanjut kopi, kakao, atau karet, nih?";
-    return "Nah, lanjut sawit, kopi, atau kakao, nih?";
+    if (/\b(sawit|palm)\b/.test(hay)) return ask + "Kopi, kakao, atau karet?";
+    return ask + "Sawit, kopi, atau kakao?";
   }
   if (/\b(kurs|dolar|dollar|usd|rupiah|currency|exchange)\b|mata uang/.test(hay) &&
       !/\b(nikel|nickel|emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|coal|komoditas|commodity|metal|logam)\b|batu bara/.test(hay)) {
-    return "Nah, lanjut emas, inflasi, atau IHSG, nih?";
+    return ask + "Emas, inflasi, atau IHSG?";
   }
   if (/\b(saham|ihsg|stock|index|indeks)\b/.test(hay)) {
-    return "Nah, lanjut IHSG, emas, atau Bitcoin, nih?";
+    return ask + "IHSG, emas, atau Bitcoin?";
   }
   if (/\b(nikel|nickel)\b/.test(hay)) {
-    return "Nah, lanjut sawit, emas, atau batu bara?";
+    return ask + "Sawit, emas, atau batu bara?";
   }
   if (/\b(emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|seng|zinc|logam|metal|komoditas|commodity|coal|minyak|oil)\b|batu bara/.test(hay)) {
-    if (/\b(emas|gold)\b/.test(hay)) return "Nah, lanjut perak, nikel, atau sawit, nih?";
-    if (/\bcoal\b|batu bara/.test(hay)) return "Nah, lanjut nikel, sawit, atau emas, nih?";
-    return "Nah, lanjut sawit, emas, atau batu bara?";
+    if (/\b(emas|gold)\b/.test(hay)) return ask + "Perak, nikel, atau sawit?";
+    if (/\bcoal\b|batu bara/.test(hay)) return ask + "Nikel, sawit, atau emas?";
+    return ask + "Sawit, emas, atau batu bara?";
   }
-  return "Nah, lanjut sawit, emas, atau batu bara?";
+  return ask + "Sawit, emas, atau batu bara?";
+}
+/* --- Naskah cerita otomatis dari data apa pun ---
+   Bukan potongan reaksi per momen, tapi satu cerita 35-45 detik yang
+   nyambung: hook pembuka, gerakan awal, lonjakan/anjlok terbesar,
+   perjalanan tengah yang panjang, posisi terakhir, lalu outro
+   pertanyaan topik sejenis. Secara internal dipecah per kalimat untuk
+   timing/edit/generate Google, tapi dibaca berurutan tetap satu
+   cerita. Angka disebut membulat dan seperlunya (awal, rekor, akhir);
+   di tengah cukup perbandingan alami seperti "jatuh lebih dari
+   separuh". Caption mengikuti kalimatnya dalam potongan 3-5 kata. */
+function paste9YearOf(date) {
+  var year = Number(String(date || "").slice(0, 4));
+  return year >= 1000 && year <= 9999 ? year : null;
+}
+function paste9SpokenSuffix(suffix) {
+  if (!suffix) return "";
+  if (suffix.charAt(0) === "/") return " per " + suffix.slice(1);
+  return suffix.charAt(0) === " " ? suffix : " " + suffix;
+}
+function paste9RoundSig(value, sig) {
+  if (!value || !isFinite(value)) return 0;
+  var mag = Math.pow(10, Math.floor(Math.log10(Math.abs(value))) - sig + 1);
+  return Math.round(value / mag) * mag;
+}
+function paste9StoryRounded(value) {
+  return Math.abs(value) >= 1e6 ? paste9RoundSig(value, 2) : paste9RoundSig(value, 3);
+}
+function paste9StoryValue(value, prefix, suffix) {
+  var abs = Math.abs(value);
+  var spokenSuffix = paste9SpokenSuffix(suffix);
+  function compact(divisor, word) {
+    var mantissa = paste9StoryRounded(value) / divisor;
+    var text = mantissa.toLocaleString("id-ID", { maximumFractionDigits: 1 });
+    return (prefix || "") + text + " " + word + spokenSuffix;
+  }
+  if (abs >= 1e12) return compact(1e12, "triliun");
+  if (abs >= 1e9) return compact(1e9, "miliar");
+  if (abs >= 1e6) return compact(1e6, "juta");
+  if (abs >= 1e3) {
+    return (prefix || "") + paste9StoryRounded(value).toLocaleString("id-ID") + spokenSuffix;
+  }
+  return paste9FormatValue(value, prefix, spokenSuffix);
+}
+function paste9ApproxWord(value) {
+  var rounded = paste9StoryRounded(value);
+  if (value > 0 && rounded > value * 1.002) return "hampir ";
+  if (value > 0 && rounded < value * 0.998) return "tembus ";
+  return "sekitar ";
+}
+function paste9OpeningValue(value, prefix, suffix) {
+  /* "di bawah Rp80 juta" lebih enak didengar daripada angka persisnya,
+     asal batas bulatnya tidak kejauhan dari nilai aslinya. */
+  if (value > 0) {
+    var step = Math.pow(10, Math.floor(Math.log10(value)));
+    var nice = Math.ceil(value / step) * step;
+    if (nice > value && nice <= value * 1.12) {
+      return "di bawah " + paste9StoryValue(nice, prefix, suffix);
+    }
+  }
+  return "sekitar " + paste9StoryValue(value, prefix, suffix);
+}
+var paste9NumberWords = ["", "", "dua", "tiga", "empat", "lima", "enam",
+  "tujuh", "delapan", "sembilan", "sepuluh"];
+function paste9RatioPhrase(ratio) {
+  if (!(ratio > 0)) return "";
+  if (ratio >= 1.8) {
+    var whole = Math.floor(ratio);
+    var word = paste9NumberWords[whole] || String(whole);
+    if (ratio - whole < 0.15) return "sekitar " + word + " kali lipat";
+    if (whole >= 2) return "lebih dari " + word + " kali lipat";
+    return "hampir dua kali lipat";
+  }
+  if (ratio > 1.05) return "naik sekitar " + Math.round((ratio - 1) * 100) + " persen";
+  if (ratio < 0.95) return "turun sekitar " + Math.round((1 - ratio) * 100) + " persen";
+  return "hampir sama seperti awalnya";
+}
+function paste9DropPhrase(pct) {
+  var drop = -pct;
+  if (drop >= 0.6) return "jatuh lebih dari separuh";
+  if (drop >= 0.45) return "jatuh hampir separuh";
+  if (drop >= 0.25) return "turun cukup dalam, sekitar " + Math.round(drop * 100) + " persen";
+  return "turun sekitar " + Math.max(1, Math.round(drop * 100)) + " persen";
 }
 function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   context = context || {};
   var n = points.length;
   var title = context.title || "";
   var topic = paste9TopicName(title, context.topicText);
-  var maxIdx = 0, minIdx = 0;
+  var isPrice = /^harga/i.test(title) || /^(rp|\$|€|£)$/i.test(String(unitPrefix || "").trim()) ||
+    /^\/(liter|kg|ton|gram|ons|barel|unit)$/i.test(String(unitSuffix || "").trim());
+  var subject = isPrice ? "harganya" : "nilainya";
+  var maxIdx = 0, minIdx = 0, bigJumpIdx = -1, bigDropIdx = -1;
+  var bigJump = 0, bigDrop = 0;
   points.forEach(function (pt, i) {
     if (pt.value > points[maxIdx].value) maxIdx = i;
     if (pt.value < points[minIdx].value) minIdx = i;
+    if (i > 0 && points[i - 1].value > 0 && pt.value > 0) {
+      var move = Math.log(pt.value / points[i - 1].value);
+      if (move > bigJump) { bigJump = move; bigJumpIdx = i; }
+      if (move < bigDrop) { bigDrop = move; bigDropIdx = i; }
+    }
   });
-  /* Momen lebih sedikit tapi merata: 12 titik data + outro untuk dataset
-     tahunan seperti Nikel 28 titik (total sekitar 36 detik). Rentang waktu
-     dibagi per era dan tiap era diwakili gerakan paling berarti di
-     dalamnya, jadi anjlok/rekor besar tidak kelewat dan tidak ada era
-     panjang tanpa komentar. Rekor/terendah selalu ikut. */
-  var targetDataClips = n <= 8 ? n
-    : Math.min(12, Math.max(9, Math.round(n / 2.3)));
-  var chosen = {};
-  chosen[0] = true;
-  chosen[n - 1] = true;
-  function recordScore(idx) {
-    var score = 0, isHigh = true, isLow = true;
-    for (var j = 0; j < idx; j += 1) {
-      if (points[j].value >= points[idx].value) isHigh = false;
-      if (points[j].value <= points[idx].value) isLow = false;
-    }
-    if (idx > 0 && isHigh) score += 0.22;
-    if (idx > 0 && isLow) score += 0.18;
-    if (idx > 0 && idx < n - 1 &&
-        ((points[idx].value >= points[idx - 1].value && points[idx].value >= points[idx + 1].value) ||
-         (points[idx].value <= points[idx - 1].value && points[idx].value <= points[idx + 1].value))) {
-      score += 0.16;
-    }
-    return score;
-  }
-  var slots = Math.max(0, targetDataClips - 2);
+  /* Pilih momen cerita, bukan semua titik: awal, akhir, rekor,
+     lonjakan dan anjlok terbesar, titik lemah setelah rekor,
+     kebangkitan di fase akhir, plus penanda era awal/tengah.
+     Maksimal 7 kalimat data + outro, total sekitar 35-45 detik. */
   var startMs = Dn(points[0].date), endMs = Dn(points[n - 1].date);
   var spanMs = Math.max(1, endMs - startMs);
-  for (var slot = 0; slot < slots; slot += 1) {
-    var binStart = startMs + spanMs * slot / slots;
-    var binEnd = startMs + spanMs * (slot + 1) / slots;
-    var binCenter = (binStart + binEnd) / 2;
-    var bestIdx = -1, bestScore = -Infinity;
-    for (var cand = 1; cand < n - 1; cand += 1) {
-      if (chosen[cand]) continue;
-      var candMs = Dn(points[cand].date);
-      var inBin = candMs >= binStart && candMs < binEnd;
-      var prev = points[cand - 1].value;
-      var move = prev !== 0 && points[cand].value !== 0 &&
-          ((prev > 0) === (points[cand].value > 0))
-        ? Math.abs(Math.log(Math.abs(points[cand].value / prev)))
-        : Math.abs(points[cand].value - prev);
-      var score = inBin
-        ? move + recordScore(cand)
-        : -10 - Math.abs(candMs - binCenter) / spanMs;
-      if (score > bestScore) { bestScore = score; bestIdx = cand; }
-    }
-    if (bestIdx >= 0) chosen[bestIdx] = true;
-  }
-  [maxIdx, minIdx].forEach(function (extreme) {
-    if (chosen[extreme]) return;
-    if (Object.keys(chosen).length < targetDataClips) { chosen[extreme] = true; return; }
-    var replaceIdx = -1, replaceDist = Infinity;
-    Object.keys(chosen).forEach(function (key) {
-      var idx = Number(key);
-      if (idx === 0 || idx === n - 1 || idx === maxIdx || idx === minIdx) return;
-      var dist = Math.abs(idx - extreme);
-      if (dist < replaceDist) { replaceDist = dist; replaceIdx = idx; }
+  function nearestTime(frac) {
+    var target = startMs + spanMs * frac, best = 0, bestDist = Infinity;
+    points.forEach(function (pt, i) {
+      var dist = Math.abs(Dn(pt.date) - target);
+      if (dist < bestDist) { bestDist = dist; best = i; }
     });
-    if (replaceIdx >= 0) { delete chosen[replaceIdx]; chosen[extreme] = true; }
-  });
+    return best;
+  }
+  var chosen = {};
+  var priority = {};
+  function choose(idx, prio) {
+    if (idx < 0 || idx >= n) return;
+    chosen[idx] = true;
+    if (prio) priority[idx] = true;
+  }
+  if (n <= 7) {
+    points.forEach(function (pt, i) { choose(i, i === 0 || i === n - 1 || i === maxIdx); });
+  } else {
+    choose(0, true); choose(n - 1, true); choose(maxIdx, true);
+    if (minIdx > 0 && minIdx < n - 1) choose(minIdx, false);
+    if (bigJump > 0.18) choose(bigJumpIdx, false);
+    if (bigDrop < -0.18) choose(bigDropIdx, true);
+    choose(nearestTime(0.18), false);
+    choose(nearestTime(0.55), false);
+    var troughIdx = -1;
+    for (var ti = maxIdx + 1; ti < n - 1; ti += 1) {
+      if (troughIdx < 0 || points[ti].value < points[troughIdx].value) troughIdx = ti;
+    }
+    if (troughIdx > 0 && points[troughIdx].value < points[maxIdx].value * 0.8) {
+      choose(troughIdx, false);
+    }
+    var lateIdx = -1;
+    for (var li = Math.floor(n * 0.6); li < n - 1; li += 1) {
+      if (lateIdx < 0 || points[li].value > points[lateIdx].value) lateIdx = li;
+    }
+    if (lateIdx > 0 && (points[lateIdx].value > points[n - 1].value * 1.08 ||
+        points[lateIdx].value > points[Math.floor(n * 0.6)].value * 1.15)) {
+      choose(lateIdx, false);
+    }
+    while (Object.keys(chosen).length > 7) {
+      var idxs = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
+      var removeIdx = -1, removeScore = Infinity;
+      idxs.forEach(function (idx, pos) {
+        if (priority[idx] || pos === 0 || pos === idxs.length - 1) return;
+        var prev = points[idxs[pos - 1]].value, next = points[idxs[pos + 1]].value;
+        var score = Math.abs(Math.log(Math.abs(points[idx].value / (prev || 1)) || 1)) +
+          Math.abs(Math.log(Math.abs(next / (points[idx].value || 1)) || 1));
+        if (score < removeScore) { removeScore = score; removeIdx = idx; }
+      });
+      if (removeIdx < 0) break;
+      delete chosen[removeIdx];
+    }
+  }
   var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
-  /* Teks yang dibacakan pendek dan nyambung (6-8 kata, reaksi dari momen
-     terpilih sebelumnya). Caption layar terpisah: maks 3 kata besar,
-     tanpa nilai/tanggal karena grafik sudah menampilkannya. */
-  var spokenSuffix = unitSuffix && unitSuffix.charAt(0) === "/" ? "" : unitSuffix;
-  var prevDir = 0, riseCount = 0, fallCount = 0, prevSelected = null;
-  var clips = indices.map(function (idx) {
+  var spanYears = Math.round(spanMs / 31557600000);
+  var clips = indices.map(function (idx, pos) {
     var pt = points[idx];
-    var val = paste9NarrationValue(pt.value, unitPrefix, spokenSuffix);
-    var spoken, caption;
-    var segmentPct = prevSelected && prevSelected.value !== 0
-      ? (pt.value - prevSelected.value) / Math.abs(prevSelected.value) : 0;
-    var localPct = idx > 0 && points[idx - 1].value !== 0
-      ? (pt.value - points[idx - 1].value) / Math.abs(points[idx - 1].value) : segmentPct;
-    if (Math.abs(localPct) >= 0.12 &&
-        (segmentPct === 0 || (localPct > 0) !== (segmentPct > 0) ||
-         Math.abs(localPct) > Math.abs(segmentPct) * 1.8)) {
-      segmentPct = localPct;
-    }
-    var dir = idx === 0 ? 0 : segmentPct > 0.01 ? 1 : segmentPct < -0.01 ? -1 : 0;
-    if (idx === 0) {
-      spoken = topic !== "data ini" && topic.split(/\s+/).length <= 2
-        ? "Wah, " + topic + " dulu cuma " + val + "! Sekarang berapa?"
-        : "Wah, dulu cuma " + val + "! Sekarang berapa?";
-      caption = "DULU CUMA SEGINI!";
-    } else if (idx === n - 1 && idx === maxIdx) {
-      spoken = "Sekarang " + val + ", rekor tertingginya nih!";
-      caption = "REKOR BARU!";
-    } else if (idx === n - 1 && idx === minIdx) {
-      spoken = "Sekarang " + val + ", titik terendahnya nih.";
-      caption = "TITIK TERENDAH!";
-    } else if (idx === n - 1) {
-      var ratio = points[0].value !== 0 ? pt.value / points[0].value : 0;
-      spoken = ratio >= 1.5
-        ? "Sekarang " + val + ", jauh banget dari awal!"
-        : ratio > 0 && ratio <= 0.67
-          ? "Sekarang " + val + ", turunnya kerasa banget!"
-          : "Sekarang " + val + ", habis ini ke mana?";
-      caption = "SEKARANG SEGINI!";
+    var prevIdx = pos > 0 ? indices[pos - 1] : -1;
+    var prev = prevIdx >= 0 ? points[prevIdx] : null;
+    var year = paste9YearOf(pt.date);
+    var yearsFromPrev = prev && year && paste9YearOf(prev.date)
+      ? year - paste9YearOf(prev.date) : 0;
+    var pct = prev && prev.value !== 0
+      ? (pt.value - prev.value) / Math.abs(prev.value) : 0;
+    var ratioStart = points[0].value > 0 && pt.value > 0
+      ? pt.value / points[0].value : 0;
+    var val = paste9StoryValue(pt.value, unitPrefix, unitSuffix);
+    /* Satuan per-... sudah disebut di pembuka dan penutup, jadi di
+       tengah cukup angkanya saja biar kalimatnya ringkas. */
+    var valShort = paste9StoryValue(pt.value, unitPrefix,
+      String(unitSuffix || "").charAt(0) === "/" ? "" : unitSuffix);
+    var approxVal = paste9ApproxWord(pt.value) + valShort;
+    var role, spoken;
+    if (pos === 0) {
+      role = "opening";
+      var openingSubject = topic !== "data ini"
+        ? (isPrice ? "harga " + topic : topic)
+        : subject;
+      spoken = (spanYears >= 3 && year
+          ? "Balik ke " + year + ", " + openingSubject + " masih " +
+            paste9OpeningValue(pt.value, unitPrefix, unitSuffix) + "."
+          : "Di awal, " + openingSubject + " masih " +
+            paste9OpeningValue(pt.value, unitPrefix, unitSuffix) + ".") +
+        (spanYears >= 3 ? " Sekarang jadi berapa?"
+          : " Di akhir jadi berapa?");
+    } else if (pos === indices.length - 1) {
+      role = "final";
+      if (idx === maxIdx) {
+        spoken = "Sekarang justru posisinya di titik tertingginya, sekitar " + val + "." +
+          (ratioStart >= 1.5
+            ? " " + paste9RatioPhrase(ratioStart).replace(/^./, function (ch) {
+                return ch.toUpperCase();
+              }) + " dari awal, lho."
+            : " Jauh juga perjalanan dari awalnya, ya.");
+      } else if (idx === minIdx) {
+        spoken = "Sekarang posisinya justru di titik terendahnya, sekitar " + val +
+          ", turun jauh dari awal.";
+      } else {
+        spoken = "Sekarang posisinya di sekitar " + val + ", " +
+          (ratioStart >= 1.5 ? "masih " + paste9RatioPhrase(ratioStart) + " dari awal"
+            : ratioStart > 0 && ratioStart <= 0.67 ? "turun cukup jauh dari awal"
+            : "nggak jauh dari posisi awalnya") + ".";
+      }
     } else if (idx === maxIdx) {
-      spoken = "Nah, ini rekor tertingginya, " + val + "!";
-      caption = "REKOR BARU!";
-    } else if (idx === minIdx) {
-      spoken = "Eh, ini titik terendahnya, " + val + ".";
-      caption = "TITIK TERENDAH!";
-    } else if (dir === 0) {
-      spoken = "Nah, masih bertahan di " + val + ".";
-      caption = "MASIH BERTAHAN!";
-    } else if (dir > 0) {
-      var turnUp = prevDir < 0;
-      if (segmentPct >= 0.8) {
-        spoken = ["Waduh, melonjak ke " + val + ", gila!",
-          "Gaspol, meledak ke " + val + ", nih!"][riseCount % 2];
-        caption = "MELONJAK TAJAM!";
-      } else if (segmentPct >= 0.3) {
-        spoken = ["Gaspol, naik ke " + val + ", lanjut!",
-          "Wih, ngegas ke " + val + ", lanjut!"][riseCount % 2];
-        caption = "NAIK TERUS!";
-      } else if (turnUp) {
-        spoken = ["Eh, balik naik ke " + val + "!",
-          "Nah, berbalik naik ke " + val + "!"][riseCount % 2];
-        caption = "BALIK NAIK!";
-      } else {
-        spoken = ["Nah, naik lagi ke " + val + ".",
-          "Terus naik ke " + val + ", nih."][riseCount % 2];
-        caption = "NAIK LAGI!";
-      }
-      riseCount += 1;
+      role = "peak";
+      spoken = pct >= 0.3
+        ? "Lalu" + (year ? " di " + year : "") + ", tiba-tiba meledak sampai " +
+          approxVal + ". Itu rekor tertingginya sampai sekarang."
+        : "Lalu" + (year ? " di " + year : "") + ", " + subject +
+          " menyentuh rekor tertingginya, " + approxVal + ".";
+    } else if (idx === bigDropIdx && pct <= -0.2) {
+      role = "drop";
+      spoken = prevIdx === maxIdx
+        ? "Tapi rekor itu nggak bertahan lama. " +
+          (yearsFromPrev === 1 ? "Setahun" : yearsFromPrev > 1 ? yearsFromPrev + " tahun" : "Nggak lama") +
+          " kemudian, " + subject + " " + paste9DropPhrase(pct) + "."
+        : "Tapi setelah itu berbalik turun. " +
+          (year ? "Di " + year + ", " : "") + subject + " " + paste9DropPhrase(pct) + ".";
+    } else if (idx === minIdx || (pos > 1 && prevIdx === maxIdx && pct < 0) ||
+        (pos >= 3 && pct <= -0.15 && yearsFromPrev >= 3)) {
+      role = "trough";
+      spoken = yearsFromPrev >= 4
+        ? "Sesudah itu bertahun-tahun naik turun, sampai akhirnya melemah lagi ke kisaran " + valShort + "."
+        : "Setelah itu " + subject + " terus melemah, sampai ke kisaran " + valShort +
+          (year ? " di " + year : "") + ".";
+      if (idx === minIdx) spoken += " Itu titik terendahnya.";
+    } else if (pct >= 0.18 && pos >= indices.length - 3 && prevIdx > maxIdx) {
+      role = "rebound";
+      spoken = "Eh, ternyata belum selesai. " +
+        (year ? "Di " + year + " " : "") + "naik lagi sampai " + approxVal + "." +
+        (pt.value < points[maxIdx].value * 0.72 ? " Masih di bawah rekor lamanya, sih." : "");
+    } else if (pos === 1) {
+      role = "early";
+      spoken = pct > 0.05
+        ? "Dari situ naik " + (pct >= 0.5 && yearsFromPrev < 4 ? "cukup cepat" : "pelan-pelan") +
+          ", sampai " + approxVal + (year ? " di " + year : "") + "."
+        : pct < -0.05
+          ? "Dari situ justru melemah, turun ke kisaran " + valShort +
+            (year ? " di " + year : "") + "."
+          : "Dari situ geraknya masih tenang, posisinya nggak jauh dari awal.";
     } else {
-      var turnDown = prevDir > 0;
-      if (segmentPct <= -0.45) {
-        spoken = ["Waduh, anjlok ke " + val + ", sakit!",
-          "Eh, terjun ke " + val + ", parah!"][fallCount % 2];
-        caption = "EH, ANJLOK!";
-      } else if (segmentPct <= -0.25) {
-        spoken = ["Tapi langsung turun ke " + val + ".",
-          "Waduh, turun tajam ke " + val + "."][fallCount % 2];
-        caption = "TURUN TAJAM!";
-      } else if (turnDown) {
-        spoken = ["Eh, berbalik turun ke " + val + ".",
-          "Tapi tunggu, turun ke " + val + "."][fallCount % 2];
-        caption = "BERBALIK TURUN!";
-      } else {
-        spoken = ["Nah, turun pelan ke " + val + ".",
-          "Eh, meluncur ke " + val + ", nih."][fallCount % 2];
-        caption = "TURUN PELAN.";
-      }
-      fallCount += 1;
+      role = "middle";
+      spoken = pct >= 0.18
+        ? (pos % 2 === 0
+            ? "Di tengah jalan, " + subject + " sempat naik lagi cukup tajam, sampai kisaran " + valShort + "."
+            : "Naiknya lanjut lagi, sampai kisaran " + valShort + ".")
+        : pct > 0.05
+          ? "Di tengah jalan, " + subject + " naik pelan-pelan lagi" +
+            (prevIdx > maxIdx ? ", tapi belum sampai rekor sebelumnya." : ".")
+          : pct < -0.05
+            ? (pos % 2 === 0
+                ? "Setelah itu geraknya melambat, dan " + subject + " turun pelan-pelan"
+                : "Geraknya makin pelan, dan " + subject + " terus turun") +
+              (yearsFromPrev >= 3 ? " selama beberapa tahun." : ".")
+            : "Di fase ini " + subject + " relatif tenang, nggak banyak berubah dari sebelumnya.";
     }
-    if (dir !== 0) prevDir = dir;
-    prevSelected = pt;
+    var hold = role === "peak" || role === "final" || role === "drop" ||
+      role === "rebound" || role === "opening";
     return {
       id: "paste-" + pt.date + "-" + idx, date: pt.date,
-      caption: caption, displayCaption: caption, spokenText: spoken,
-      durationSeconds: nar9TypedDuration(spoken), autoTyped: true, autoGenerated: true
+      caption: nar9CaptionChunks(spoken)[0],
+      displayCaption: nar9CaptionChunks(spoken)[0],
+      spokenText: spoken, role: role, hold: hold,
+      captionFollowSpeech: true, story: true,
+      durationSeconds: nar9TypedDuration(spoken),
+      autoTyped: true, autoGenerated: true
     };
   });
-  var outro = paste9OutroText(title, context.topicText);
+  var outro = paste9OutroText(title, context.topicText, topic);
   clips.push({
     id: "paste-outro-" + points[n - 1].date, date: points[n - 1].date,
-    caption: "LANJUT APA LAGI?", displayCaption: "LANJUT APA LAGI?",
-    spokenText: outro, durationSeconds: nar9TypedDuration(outro),
+    caption: nar9CaptionChunks(outro)[0],
+    displayCaption: nar9CaptionChunks(outro)[0],
+    spokenText: outro, role: "outro", hold: false,
+    captionFollowSpeech: true, story: true,
+    durationSeconds: nar9TypedDuration(outro),
     autoTyped: true, autoGenerated: true
   });
-  return { language: "id", autoGenerated: true, version: 2, clips: clips };
+  return {
+    language: "id", autoGenerated: true, story: true, version: 3,
+    script: clips.map(function (clip) { return clip.spokenText; }).join(" "),
+    clips: clips
+  };
 }
 function paste9ProvidedNarration(meta, points) {
   var narration = meta && meta.narration;
@@ -2563,14 +2820,18 @@ function paste9ProvidedNarration(meta, points) {
     if (!clip || typeof clip !== "object") return null;
     var date = paste9Date(clip.date || clip.tanggal);
     var spoken = String(clip.spokenText || clip.text || clip.teks || clip.caption || "")
-      .trim().slice(0, 160);
-    var display = clip.displayCaption ||
+      .trim().slice(0, 240);
+    var explicitDisplay = clip.displayCaption ||
       (clip.spokenText || clip.text || clip.teks ? clip.caption : "");
-    var caption = nar9CaptionText(display || nar9ShortCaption(spoken));
+    var followSpeech = !explicitDisplay && !!spoken;
+    var caption = followSpeech ? nar9CaptionChunks(spoken)[0]
+      : nar9CaptionText(explicitDisplay || nar9ShortCaption(spoken));
     if (!date || !spoken || !caption) return null;
     var out = {
       id: String(clip.id || ("paste-" + date + "-" + i)), date: date,
       caption: caption, displayCaption: caption, spokenText: spoken,
+      captionFollowSpeech: followSpeech, story: followSpeech,
+      role: clip.role || null, hold: !!clip.hold,
       durationSeconds: Number(clip.durationSeconds) || nar9TypedDuration(spoken)
     };
     if (clip.audioDataUri) out.audioDataUri = String(clip.audioDataUri);
@@ -2859,7 +3120,7 @@ function pasteDatasetPanel(props) {
       c.jsx("h2", { style: { fontSize: "1.05rem", fontWeight: 800 }, children: "Paste JSON dataset" }),
       c.jsx("p", {
         className: "mt-0.5 text-sm leading-snug text-[var(--dim)]",
-        children: "Paste JSON apa pun (atau CSV/TSV dari Excel) di sini — array datanya dicari otomatis, misalnya prices berisi year/month/usd_per_ton/idr_per_ton. Grafik langsung dibuat lengkap dengan narasi antusias intro sampai outro, lalu tersimpan di browser ini."
+        children: "Paste JSON apa pun (atau CSV/TSV dari Excel) di sini — array datanya dicari otomatis, misalnya prices berisi year/month/usd_per_ton/idr_per_ton. Grafik langsung dibuat lengkap dengan narasi cerita yang nyambung dari intro sampai outro, caption mengikuti suara, lalu tersimpan di browser ini."
       }),
       c.jsx("label", { htmlFor: "paste-json-dataset", style: Object.assign({}, labelStyle, { marginTop: 12 }), children: "Data JSON / CSV" }),
       c.jsx("textarea", {
