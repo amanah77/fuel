@@ -1,16 +1,1 @@
-{
-  "_comment": "Daftar dataset yang dimuat web app. Menambah dataset: buat file JSON baru di folder ini (ikuti format bitcoin.json), lalu daftarkan di sini. Mengubah dataset lama: edit file JSON-nya dan naikkan field version di file itu.",
-  "schemaVersion": 1,
-  "datasets": [
-    {
-      "slug": "bitcoin",
-      "file": "bitcoin.json",
-      "title": "Harga Bitcoin dari awal sampai sekarang"
-    },
-    {
-      "slug": "pertamax",
-      "file": "pertamax.json",
-      "title": "Harga Pertamax dari awal sampai sekarang"
-    }
-  ]
-}
+{"_comment":"Daftar dataset yang dimuat web app. Menambah dataset: buat file JSON baru di folder ini (ikuti format pertamax.json), lalu daftarkan di sini. Mengubah dataset lama: edit file JSON-nya dan naikkan field version di file itu. Dataset yang tidak lagi terdaftar di sini akan dihapus dari salinan lokal browser pengunjung.","datasets":[{"file":"pertamax.json","slug":"pertamax","title":"Harga Pertamax dari awal sampai sekarang"}],"schemaVersion":1}

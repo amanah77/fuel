@@ -14,18 +14,16 @@ Rp18.000), input manual/tempel/CSV, ekspor video MP4 60 fps dan gambar
 
 - `index.html` — web app-nya.
 - `assets/datasets/index.json` — daftar dataset yang dimuat web app.
-- `assets/datasets/bitcoin.json` — dataset Bitcoin 2009–2026 (868 titik),
-  lengkap dengan metadata, catatan sumber, dan pengaturan default.
 - `assets/datasets/pertamax.json` — dataset Pertamax RON 92 2000–2026
-  (35 titik), lengkap dengan trial narasi Bahasa Indonesia: 7 klip suara
-  tertanam sebagai data URI base64 di field `narration` (caption besar di
-  bawah, musik latar WebAudio pelan yang mengecil saat narator bicara, hook
-  di 3 detik pertama). Karena tertanam di JSON, narasi ikut bekerja di
-  GitHub Pages dan file standalone offline. Mode narasi memakai tempo
-  khusus sekitar 41 detik supaya klip tidak bertumpuk, dan hasil ekspor
-  video 720×1280 berisi audio narasi+musik serta caption terbakar.
-- `assets/logos/bitcoin.svg` dan `assets/logos/pertamax.svg` — logo dot
-  bawaan (koin Bitcoin lucu dan tetes Pertamax 92).
+  (35 titik), satu-satunya dataset bawaan, lengkap dengan narasi Bahasa
+  Indonesia: 16 klip suara tertanam sebagai data URI base64 di field
+  `narration` (caption besar di bawah, musik latar WebAudio pelan yang
+  mengecil saat narator bicara, hook di 3 detik pertama). Karena tertanam
+  di JSON, narasi ikut bekerja di GitHub Pages dan file standalone
+  offline. Mode narasi memakai tempo khusus sekitar 48 detik supaya klip
+  tidak bertumpuk, dan hasil ekspor video 720×1280 berisi audio
+  narasi+musik serta caption terbakar.
+- `assets/logos/pertamax.svg` — logo dot bawaan (tetes Pertamax 92).
 - `assets/standalone.html` — halaman unduh file standalone & backup. Halaman
   ini tidak ditautkan dari halaman utama, jadi pengunjung biasa tidak
   melihatnya (bukan proteksi password: yang tahu URL-nya tetap bisa membuka).
@@ -47,7 +45,7 @@ Dataset sengaja dipisah jadi file JSON supaya gampang dibaca dan diedit,
 termasuk oleh agent AI lain, tanpa mengutak-atik `index.html`:
 
 - **Dataset baru:** buat file JSON baru di `assets/datasets/` mengikuti
-  format `bitcoin.json`, lalu daftarkan di `assets/datasets/index.json`.
+  format `pertamax.json`, lalu daftarkan di `assets/datasets/index.json`.
 - **Mengubah dataset lama:** edit file JSON-nya dan naikkan field `version`
   di file itu, supaya browser pengunjung memperbarui salinan lokalnya tanpa
   menimpa logo dan pengaturan pengguna.
@@ -56,7 +54,18 @@ termasuk oleh agent AI lain, tanpa mengutak-atik `index.html`:
 
 Dataset hasil editan, logo, dan pengaturan tersimpan di browser yang membuka
 web app ini (localStorage), bukan di GitHub/cPanel — jadi tidak otomatis
-sinkron antar perangkat. Di halaman standalone ada panel
+sinkron antar perangkat. Dataset bawaan yang tidak lagi terdaftar di
+`assets/datasets/index.json` otomatis dihapus dari salinan lokal browser
+pengunjung (dataset buatan sendiri tetap aman).
+
+Di panel "Narasi & musik", tiap klip bisa diketik narasi sendiri: ketikan
+menjadi caption besar dan dibacakan suara browser (speechSynthesis, suara
+Indonesia bila tersedia), tersimpan per dataset+klip di perangkat ini.
+Prioritas suara per klip: audio upload custom (MP3/WAV/M4A/OGG, disimpan di
+IndexedDB) > ketikan suara browser > narator bawaan. Caption ketikan ikut
+terbakar di ekspor video/gambar, tapi suara browser tidak bisa direkam ke
+file ekspor — klip ketikan di ekspor hanya caption + musik. Kalau suara
+harus ikut ekspor, upload MP3 sendiri. Di halaman standalone ada panel
 "File standalone & backup":
 
 - **Unduh file standalone** — satu file HTML dengan snapshot dataset
