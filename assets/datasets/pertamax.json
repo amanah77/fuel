@@ -1,5 +1,5 @@
 {
-  "_comment": "Naikkan version setiap mengubah metadata atau titik data, supaya browser pengunjung memperbarui salinan lokalnya. defaultSettings hanya dipakai saat dataset pertama kali dibuat di browser; pengaturan dan logo yang sudah diubah pengguna tidak ditimpa.",
+  "_comment": "Naikkan version setiap mengubah metadata atau titik data, supaya browser pengunjung memperbarui salinan lokalnya. defaultSettings hanya dipakai saat dataset pertama kali dibuat di browser; pengaturan dan logo custom yang sudah diubah pengguna tidak ditimpa. defaultLogoUrl adalah logo bawaan dataset (path relatif dari file JSON ini); logo custom pengguna tetap menang, dan menghapus logo custom kembali ke logo bawaan ini.",
   "defaultSettings": {
     "captionSeconds": 3,
     "displayCurrency": "idr",
@@ -13,6 +13,7 @@
   },
   "description": "Pertamax RON 92 diluncurkan 10 Desember 1999 menggantikan Premix dan Super TT. Data harga yang terdokumentasi mulai Rp1.400 per liter pada 2000, naik turun mengikuti kebijakan harga BBM, mencapai rekor Rp16.250 pada Juni 2026, lalu Rp15.950 pada Desember 2026.",
   "enteredBy": "muse",
+  "defaultLogoUrl": "../logos/pertamax.svg",
   "points": [
     {
       "date": "2000-01-01",
@@ -165,5 +166,5 @@
   "unitPrefix": "Rp",
   "unitSuffix": "/liter",
   "updatedAt": "2026-12-12",
-  "version": 1
+  "version": 2
 }
