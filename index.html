@@ -881,7 +881,17 @@ var nar9GoogleStrings = {
     uploadBadge: "Upload custom",
     googleSource: "Sumber: Google AI TTS · Puck",
     googleStale: "⚠ Ketikan wis berubah soko teks sing digawe swara Google iki, dadi caption lan swara bisa ora sinkron. Klik “Generate swara Google” gawe generate ulang, utawa hapus swara Google.",
-    removeGoogle: "Hapus swara Google"
+    removeGoogle: "Hapus swara Google",
+    googleGenerateAll: "Generate kabeh klip Google",
+    googleGenerateAllHint: "{n} klip siap digenerate urut siji-siji. Klip sing swara Google-ne wis dadi lan teks-e ora berubah, upload custom, utawa durung ono ketikan bakal dilewati.",
+    googleAllNone: "Ora ono klip sing perlu digenerate: kabeh wis dadi, upload custom, utawa durung ono ketikan narasi.",
+    googleAllProgress: "Generate kabeh: {done}/{total} klip · lagi: {current}",
+    googleAllWaiting: "Kena rate limit Google, nunggu {seconds} detik terus coba maneh ({attempt}/2)…",
+    googleAllDone: "Beres! {done} klip swara Google anyar wis dadi lan kesimpen. {skipped} klip dilewati (wis dadi / upload custom / durung ono ketikan). Saiki kabeh melu diputer lan ekspor.",
+    googleAllStopped: "Generate kabeh mandeg. {done} klip wis dadi lan kesimpen, sisane durung digenerate.",
+    googleAllFailAt: "Mandeg nang klip {current}. {done} klip sadurunge wis dadi lan kesimpen, sisane durung digenerate.",
+    googleAllStop: "Stop",
+    googleQuota: "Kuota utawa rate limit Google lagi kena (429). Enteni sedhela utawa cek kuota/billing project API nang AI Studio, banjur pencet Generate kabeh maneh — klip sing wis dadi ora bakal digenerate ulang."
   },
   en: {
     clipsHint: "Type your own narration (it becomes the caption), generate a Google voice, hear the typed text with the browser voice, or upload MP3, WAV, M4A, or OGG. Voice priority: Google/uploaded custom audio, then typed browser voice, then built-in. Google and uploaded audio stay on this device, survive dataset updates, and are included in exports.",
@@ -908,7 +918,17 @@ var nar9GoogleStrings = {
     uploadBadge: "Custom upload",
     googleSource: "Source: Google AI TTS · Puck",
     googleStale: "⚠ The typed text changed after this Google voice was generated, so caption and voice may no longer match. Generate the Google voice again or remove it.",
-    removeGoogle: "Remove Google voice"
+    removeGoogle: "Remove Google voice",
+    googleGenerateAll: "Generate all Google clips",
+    googleGenerateAllHint: "{n} clips ready to generate one by one. Clips whose Google voice is already done with unchanged text, custom uploads, or clips without typed text are skipped.",
+    googleAllNone: "No clips need generating: all are done, custom uploads, or have no typed narration.",
+    googleAllProgress: "Generating all: {done}/{total} clips · now: {current}",
+    googleAllWaiting: "Hit Google's rate limit, waiting {seconds} seconds then retrying ({attempt}/2)…",
+    googleAllDone: "Done! {done} new Google voice clips generated and saved. {skipped} clips skipped (already done / custom upload / no typed text). They now play and export.",
+    googleAllStopped: "Generate-all stopped. {done} clips are done and saved; the rest were not generated.",
+    googleAllFailAt: "Stopped at clip {current}. {done} earlier clips are done and saved; the rest were not generated.",
+    googleAllStop: "Stop",
+    googleQuota: "Google quota or rate limit hit (429). Wait a moment or check the API project quota/billing in AI Studio, then press Generate all again — finished clips will not be regenerated."
   },
   es: {
     googleTitle: "Google AI TTS", googlePinLabel: "APP_PIN de Cloudflare", googlePinPlaceholder: "Escribe APP_PIN…",
@@ -995,6 +1015,9 @@ function nar9Panel(props) {
   var pinState = k.useState(function () { return nar9GooglePinLoad(); }), googlePin = pinState[0], setGooglePin = pinState[1];
   var pinRef = k.useRef(null);
   var busyState = k.useState(null), busy = busyState[0], setBusy = busyState[1];
+  var batchState = k.useState({ running: false, done: 0, total: 0, current: "" }),
+    batch = batchState[0], setBatch = batchState[1];
+  var batchCancelRef = k.useRef(false);
   var previewState = k.useState(null), previewId = previewState[0], setPreviewId = previewState[1];
   var previewRef = k.useRef(null);
   var previewTtsRef = k.useRef(false);
@@ -1079,20 +1102,22 @@ function nar9Panel(props) {
     setStatus(t.googlePinCleared, "success");
     if (pinRef.current) pinRef.current.focus();
   }
-  async function generateGoogle(clip) {
+  function googleClipEligible(clip) {
+    return !!(clip.typedText && clip.typedText.trim()) &&
+      !(clip.isGoogle && !clip.googleStale) &&
+      !(clip.isCustom && !clip.isGoogle);
+  }
+  function googleFailure(message, kind, retryAfterSeconds) {
+    var error = new Error(message);
+    error.kind = kind || "fail";
+    error.retryAfterSeconds = retryAfterSeconds || 0;
+    return error;
+  }
+  async function generateGoogleCore(clip) {
     var text = String(clip.typedText || "").trim();
-    if (!text) return;
+    if (!text) throw googleFailure(t.googleAllNone, "empty");
     var pin = String(googlePin || "");
-    if (!pin.trim()) {
-      setStatus(t.googleMissingPin, "error");
-      if (pinRef.current) {
-        pinRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-        pinRef.current.focus();
-      }
-      return;
-    }
-    setBusy("google:" + clip.id);
-    setStatus(t.googleLoading, "loading");
+    if (!pin.trim()) throw googleFailure(t.googleMissingPin, "pin");
     var controller = typeof AbortController === "function" ? new AbortController() : null;
     var timeout = controller ? window.setTimeout(function () { controller.abort(); }, 120000) : null;
     try {
@@ -1114,19 +1139,24 @@ function nar9Panel(props) {
           }
         } catch (readErr) {}
         detail = detail.slice(0, 180);
-        var message = response.status === 401 || response.status === 403
-          ? t.googleWrongPin
-          : t.googleFail + " (HTTP " + response.status + (detail ? ": " + detail : "") + ")";
-        throw new Error(message);
+        var retryAfter = Number(response.headers.get("retry-after")) || 0;
+        if (response.status === 401 || response.status === 403) {
+          throw googleFailure(t.googleWrongPin, "pin");
+        }
+        if (response.status === 429 || /quota|rate limit|resource_exhausted|too many requests/i.test(detail)) {
+          throw googleFailure(t.googleQuota + (detail ? " (" + detail + ")" : ""), "quota", retryAfter);
+        }
+        throw googleFailure(
+          t.googleFail + " (HTTP " + response.status + (detail ? ": " + detail : "") + ")", "fail");
       }
       var contentType = String(response.headers.get("content-type") || "").toLowerCase();
       var blob = await response.blob();
       if (!blob || blob.size === 0 || /json|text\/html/.test(contentType)) {
-        throw new Error(t.googleInvalidAudio);
+        throw googleFailure(t.googleInvalidAudio, "invalid");
       }
       var wav = new Blob([blob], { type: "audio/wav" });
       var duration = await nar9AudioDuration(wav);
-      if (!(duration > 0)) throw new Error(t.googleInvalidAudio);
+      if (!(duration > 0)) throw googleFailure(t.googleInvalidAudio, "invalid");
       var name = "Google AI TTS — Puck.wav";
       await nar9CustomSave(props.datasetKey, clip.id, wav, name, duration, {
         source: "google", generatedText: text
@@ -1136,26 +1166,131 @@ function nar9Panel(props) {
         blob: wav, url: URL.createObjectURL(wav), name: name, duration: duration,
         source: "google", generatedText: text
       });
-      setStatus(t.googleSuccess, "success");
+      return true;
     } catch (e) {
-      if (e && e.name === "AbortError") setStatus(t.googleTimeout, "error");
-      else if (e instanceof TypeError) setStatus(t.googleNetwork, "error");
-      else setStatus(e && e.message ? e.message : t.googleFail, "error");
+      if (e && e.name === "AbortError") throw googleFailure(t.googleTimeout, "timeout");
+      if (e instanceof TypeError) throw googleFailure(t.googleNetwork, "network");
+      throw e;
     } finally {
       if (timeout) window.clearTimeout(timeout);
+    }
+  }
+  function focusPin() {
+    if (pinRef.current) {
+      pinRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+      pinRef.current.focus();
+    }
+  }
+  async function generateGoogle(clip) {
+    if (batch.running || busy) return;
+    if (!String(clip.typedText || "").trim()) return;
+    if (!String(googlePin || "").trim()) {
+      setStatus(t.googleMissingPin, "error");
+      focusPin();
+      return;
+    }
+    setBusy("google:" + clip.id);
+    setStatus(t.googleLoading, "loading");
+    try {
+      await generateGoogleCore(clip);
+      setStatus(t.googleSuccess, "success");
+    } catch (e) {
+      if (e && e.kind === "pin") focusPin();
+      setStatus(e && e.message ? e.message : t.googleFail, "error");
+    } finally {
       setBusy(null);
+    }
+  }
+  function batchSleep(ms) {
+    return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
+  }
+  async function batchWait(seconds) {
+    var remaining = Math.max(0, seconds * 1000);
+    while (remaining > 0 && !batchCancelRef.current) {
+      var step = Math.min(250, remaining);
+      await batchSleep(step);
+      remaining -= step;
+    }
+  }
+  async function generateAllGoogle() {
+    if (batch.running || busy) return;
+    var queue = clips.filter(googleClipEligible);
+    var skipped = clips.length - queue.length;
+    if (!queue.length) {
+      setStatus(t.googleAllNone, "error");
+      return;
+    }
+    if (!String(googlePin || "").trim()) {
+      setStatus(t.googleMissingPin, "error");
+      focusPin();
+      return;
+    }
+    batchCancelRef.current = false;
+    stopPreview();
+    setBatch({ running: true, done: 0, total: queue.length, current: "" });
+    var done = 0, failure = null, failedClip = null;
+    for (var i = 0; i < queue.length; i += 1) {
+      if (batchCancelRef.current) break;
+      var clip = queue[i];
+      var currentLabel = et(clip.date, props.lang) + " — " + clip.caption;
+      setBatch({ running: true, done: done, total: queue.length, current: currentLabel });
+      setBusy("google:" + clip.id);
+      setStatus(t.googleAllProgress
+        .replace("{done}", String(done)).replace("{total}", String(queue.length))
+        .replace("{current}", currentLabel), "loading");
+      var attempt = 0;
+      while (true) {
+        try {
+          await generateGoogleCore(clip);
+          failure = null;
+          break;
+        } catch (e) {
+          if (e && e.kind === "quota" && attempt < 2 && !batchCancelRef.current) {
+            attempt += 1;
+            var waitSeconds = Math.min(60, Math.max(3,
+              e.retryAfterSeconds || (attempt === 1 ? 5 : 15)));
+            setStatus(t.googleAllWaiting
+              .replace("{seconds}", String(waitSeconds))
+              .replace("{attempt}", String(attempt)), "loading");
+            await batchWait(waitSeconds);
+            if (batchCancelRef.current) { failure = null; break; }
+            continue;
+          }
+          failure = e;
+          failedClip = clip;
+          break;
+        }
+      }
+      if (failure || batchCancelRef.current) break;
+      done += 1;
+      setBatch({ running: true, done: done, total: queue.length, current: currentLabel });
+      if (i < queue.length - 1) await batchWait(1.2);
+    }
+    setBusy(null);
+    setBatch({ running: false, done: done, total: queue.length, current: "" });
+    if (failure) {
+      if (failure.kind === "pin") focusPin();
+      setStatus((failure.message || t.googleFail) + " " + t.googleAllFailAt
+        .replace("{current}", failedClip ? et(failedClip.date, props.lang) : "—")
+        .replace("{done}", String(done)), "error");
+    } else if (batchCancelRef.current) {
+      setStatus(t.googleAllStopped.replace("{done}", String(done)), "error");
+    } else {
+      setStatus(t.googleAllDone
+        .replace("{done}", String(done)).replace("{skipped}", String(skipped)), "success");
     }
   }
   var clips = props.timeline.clips;
   var customCount = clips.filter(function (clip) { return clip.isCustom && !clip.isGoogle; }).length;
   var googleCount = clips.filter(function (clip) { return clip.isGoogle; }).length;
   var typedCount = clips.filter(function (clip) { return clip.typedText && clip.typedText.trim(); }).length;
+  var googleQueueCount = clips.filter(googleClipEligible).length;
   var pill = {
     minHeight: 40, padding: "0 14px", borderRadius: 999, fontWeight: 700, fontSize: "0.85rem",
     border: "1.5px solid var(--border)", background: "var(--surface)", color: "var(--text)", cursor: "pointer"
   };
   var rows = clips.map(function (clip) {
-    var rowBusy = busy === clip.id || busy === "google:" + clip.id;
+    var rowBusy = batch.running || busy === clip.id || busy === "google:" + clip.id;
     var generating = busy === "google:" + clip.id;
     var dur = clip.duration.toFixed(1).replace(".", ",") + " " + t.seconds;
     var isEditing = editingId === clip.id;
@@ -1261,7 +1396,7 @@ function nar9Panel(props) {
               maxLength: 160,
               placeholder: clip.builtinCaption || t.typedPlaceholder,
               "aria-label": t.typedLabel + " — " + et(clip.date, props.lang),
-              disabled: props.disabled,
+              disabled: props.disabled || batch.running,
               onChange: function (e) { if (props.onTyped) props.onTyped(clip.id, e.target.value); },
               style: {
                 width: "100%", boxSizing: "border-box", borderRadius: 12,
@@ -1374,7 +1509,7 @@ function nar9Panel(props) {
                   value: googlePin,
                   placeholder: t.googlePinPlaceholder,
                   "aria-label": t.googlePinLabel,
-                  disabled: props.disabled,
+                  disabled: props.disabled || batch.running,
                   onChange: function (e) { changePin(e.target.value); },
                   style: {
                     width: "100%", boxSizing: "border-box", minHeight: 44, borderRadius: 12,
@@ -1384,7 +1519,7 @@ function nar9Panel(props) {
                 })
               ]}),
               c.jsx("button", {
-                type: "button", disabled: props.disabled || !googlePin,
+                type: "button", disabled: props.disabled || batch.running || !googlePin,
                 onClick: clearPin,
                 style: Object.assign({}, pill, {
                   minHeight: 44, color: "var(--bad)", borderColor: "var(--bad)",
@@ -1397,9 +1532,63 @@ function nar9Panel(props) {
           c.jsx("p", {
             className: "mt-2 text-sm leading-snug text-[var(--dim)]",
             children: t.googlePinHint + (googlePin ? " " + t.googlePinSaved : "")
+          }),
+          c.jsxs("div", {
+            style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 12 },
+            children: [
+              c.jsx("button", {
+                type: "button",
+                disabled: props.disabled || batch.running || !!busy || googleQueueCount === 0,
+                onClick: function () { generateAllGoogle(); },
+                style: {
+                  flex: "1 1 220px", minHeight: 48, borderRadius: 999, border: "none",
+                  background: "var(--accent-bright)", color: "var(--on-accent)",
+                  fontWeight: 850, fontSize: "0.98rem", cursor: "pointer",
+                  boxShadow: "0 8px 20px rgba(247,147,26,0.35)",
+                  opacity: (props.disabled || batch.running || busy || googleQueueCount === 0) ? 0.5 : 1
+                },
+                children: batch.running
+                  ? t.googleAllProgress.replace("{done}", String(batch.done))
+                      .replace("{total}", String(batch.total))
+                      .replace("{current}", batch.current || "…")
+                  : t.googleGenerateAll + (googleQueueCount ? " (" + googleQueueCount + ")" : "")
+              }),
+              batch.running ? c.jsx("button", {
+                type: "button",
+                onClick: function () { batchCancelRef.current = true; },
+                style: Object.assign({}, pill, {
+                  minHeight: 48, color: "var(--bad)", borderColor: "var(--bad)"
+                }),
+                children: t.googleAllStop
+              }) : null
+            ]
+          }),
+          batch.running ? c.jsx("div", {
+            style: { marginTop: 10, height: 8, overflow: "hidden", borderRadius: 999, background: "var(--border)" },
+            role: "progressbar", "aria-label": t.googleGenerateAll,
+            "aria-valuemin": 0, "aria-valuemax": batch.total, "aria-valuenow": batch.done,
+            children: c.jsx("div", {
+              style: {
+                height: "100%", borderRadius: 999, background: "var(--accent-bright)",
+                width: (batch.total ? Math.round(batch.done / batch.total * 100) : 0) + "%",
+                transition: "width 0.25s ease-out"
+              }
+            })
+          }) : null,
+          c.jsx("p", {
+            className: "mt-2 text-sm leading-snug text-[var(--dim)]",
+            children: googleQueueCount
+              ? t.googleGenerateAllHint.replace("{n}", String(googleQueueCount))
+              : t.googleAllNone
           })
         ]
       }),
+      status.text ? c.jsx("p", {
+        role: status.tone === "error" ? "alert" : "status",
+        className: "mt-2.5 text-sm font-semibold",
+        style: { color: status.tone === "error" ? "var(--bad)" : status.tone === "success" ? "var(--good)" : "var(--text)" },
+        children: status.text
+      }) : null,
       c.jsx("button", {
         type: "button", "aria-expanded": open, onClick: function () { setOpen(!open); },
         style: Object.assign({}, pill, { marginTop: 10, width: "100%", minHeight: 44 }),
@@ -1418,23 +1607,26 @@ function nar9Panel(props) {
         children: (!props.unlocked && (props.narOn || props.musOn) ? t.locked + " " : "") +
           t.tempo.replace("{duration}", String(Math.round(props.timeline.total + clips[clips.length - 1].duration + 1.1)))
       }),
-      status.text ? c.jsx("p", {
-        role: status.tone === "error" ? "alert" : "status",
-        className: "mt-2.5 text-sm font-semibold",
-        style: { color: status.tone === "error" ? "var(--bad)" : status.tone === "success" ? "var(--good)" : "var(--text)" },
-        children: status.text
-      }) : null
     ]
   });
 }
 
 /* --- Paste JSON dataset: paste di web langsung, grafik dibuat otomatis.
-   Menerima skema dataset bawaan, {title, unit, points:[{date,value}]},
-   array {date,value}, varian tanggal/nilai & time/price, data/observations,
-   peta tanggal->nilai, dan CSV/TSV tempelan Excel. Dataset hasil paste
-   tersimpan di browser (localStorage) seperti dataset manual lain, lengkap
-   dengan klip narasi otomatis dari momen penting yang bisa diedit pensil,
-   digenerate swara Google, diupload MP3, atau dibacakan suara browser. --- */
+   Mesin pembaca offline di browser (tanpa server): mencari array data yang
+   tersembunyi di level mana pun (prices/data/observations/records/items/
+   results/series/array objek apa pun), peta tanggal->nilai, array paralel,
+   dan data kolom. Tanggal dikenali dari date/tanggal/time/periode, kombinasi
+   year+tahun dengan month/bulan/day, tahun saja, timestamp, kuartal, dan
+   nama bulan Indonesia/Inggris. Nilai dikenali dari value/nilai/price/harga/
+   amount/total/close dan field berimbuhan seperti usd_per_ton/idr_per_ton/
+   price_usd; kalau ada beberapa kolom angka, pengguna bisa memilih kolom
+   nilai di panel (default: kolom IDR/Rupiah bila metadata menyebut IDR).
+   Angka teks seperti "Rp15.950", "15,95", "1.2M", dan persen ikut terbaca.
+   Dataset hasil paste tersimpan di browser (localStorage) seperti dataset
+   manual lain, lengkap dengan naskah narasi antusias yang menyambung
+   (intro hook, reaksi naik/turun/rekor, outro pertanyaan topik sejenis)
+   yang bisa diedit pensil, digenerate swara Google per klip atau sekaligus,
+   diupload MP3, atau dibacakan suara browser. --- */
 function paste9Pad(n) { return String(n).padStart(2, "0"); }
 function paste9ValidDate(y, m, d) {
   var dt = new Date(Date.UTC(y, m - 1, d));
@@ -1478,7 +1670,25 @@ function paste9Date(raw) {
   if (m && paste9Months[m[1].toLowerCase()]) return paste9ValidDate(+m[3], paste9Months[m[1].toLowerCase()], +m[2]);
   m = text.match(/^(\d{4})-(\d{1,2})$/);
   if (m) return paste9ValidDate(+m[1], +m[2], 1);
+  m = text.match(/^(\d{1,2})[\/.\-](\d{4})$/);
+  if (m && +m[1] >= 1 && +m[1] <= 12) return paste9ValidDate(+m[2], +m[1], 1);
+  m = text.match(/^([A-Za-z]+)\s+(\d{4})$/);
+  if (m && paste9Months[m[1].toLowerCase()]) return paste9ValidDate(+m[2], paste9Months[m[1].toLowerCase()], 1);
+  m = text.match(/^(\d{4})[\s\-]?[Qq]([1-4])$/) || text.match(/^[Qq]([1-4])[\s\-]?(\d{4})$/);
+  if (m) {
+    var qYear = m[1].length === 4 ? +m[1] : +m[2];
+    var qNum = m[1].length === 4 ? +m[2] : +m[1];
+    return paste9ValidDate(qYear, (qNum - 1) * 3 + 1, 1);
+  }
   if (/^\d{4}$/.test(text)) return paste9ValidDate(+text, 1, 1);
+  if (/^\d{10}(\.\d+)?$/.test(text) || /^\d{13}$/.test(text)) {
+    var ts = Number(text);
+    return new Date(ts > 1e12 ? ts : ts * 1000).toISOString().slice(0, 10);
+  }
+  var parsedDate = Date.parse(text);
+  if (isFinite(parsedDate) && /\d{4}/.test(text) && /[A-Za-z]/.test(text)) {
+    return new Date(parsedDate).toISOString().slice(0, 10);
+  }
   return null;
 }
 function paste9Number(raw) {
@@ -1488,12 +1698,13 @@ function paste9Number(raw) {
   var mult = 1;
   var lower = text.toLowerCase();
   if (/\b(triliun|trillion)\b/.test(lower)) mult = 1e12;
-  else if (/\b(miliar|milyar|billion)\b/.test(lower)) mult = 1e9;
-  else if (/\b(juta|million)\b/.test(lower)) mult = 1e6;
-  else if (/\b(ribu|thousand)\b/.test(lower)) mult = 1e3;
+  else if (/\b(miliar|milyar|billion)\b/.test(lower) || /[\d.,]\s*b$/.test(lower)) mult = 1e9;
+  else if (/\b(juta|million|jt)\b/.test(lower) || /[\d.,]\s*m$/.test(lower)) mult = 1e6;
+  else if (/\b(ribu|thousand|rb)\b/.test(lower) || /[\d.,]\s*k$/.test(lower)) mult = 1e3;
   var negative = /^\(.*\)$/.test(text);
   text = text.replace(/rp|idr|usd|eur|gbp|[$€£¥%]/gi, "")
-    .replace(/\b(triliun|trillion|miliar|milyar|billion|juta|million|ribu|thousand)\b/gi, "")
+    .replace(/\b(triliun|trillion|miliar|milyar|billion|juta|million|jt|ribu|thousand|rb)\b/gi, "")
+    .replace(/([\d.,])\s*[bmk]$/i, "$1")
     .replace(/[\s_]/g, "").replace(/[()]/g, "");
   if (!/^-?[\d.,]+$/.test(text)) return null;
   var hasDot = text.indexOf(".") >= 0, hasComma = text.indexOf(",") >= 0;
@@ -1518,21 +1729,44 @@ function paste9Pick(obj, keys) {
   }
   return undefined;
 }
-function paste9Point(raw) {
-  if (Array.isArray(raw)) {
-    return {
-      date: paste9Date(raw[0]), value: paste9Number(raw[1]),
-      label: raw[2] == null ? "" : String(raw[2]).slice(0, 120),
-      note: raw[3] == null ? "" : String(raw[3]).slice(0, 500)
-    };
+function paste9NormKey(key) {
+  return String(key || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+function paste9IsPlainObject(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function paste9MetaBag(chain) {
+  var meta = {};
+  (chain || []).forEach(function (obj) {
+    if (!paste9IsPlainObject(obj)) return;
+    ["metadata", "meta", "info", "detail", "details"].forEach(function (key) {
+      var sub = paste9Pick(obj, [key]);
+      if (paste9IsPlainObject(sub)) Object.assign(meta, sub);
+    });
+    Object.keys(obj).forEach(function (key) {
+      var value = obj[key];
+      if (value === null || typeof value !== "object") meta[key] = value;
+      else if (paste9IsPlainObject(value) &&
+        /^(exchange_rate|sources?|calculation|data_quality)$/i.test(key)) meta[key] = value;
+    });
+  });
+  return meta;
+}
+function paste9MetaPick(meta, names) {
+  if (!meta || typeof meta !== "object") return undefined;
+  var keys = Object.keys(meta);
+  for (var n = 0; n < names.length; n += 1) {
+    for (var i = 0; i < keys.length; i += 1) {
+      if (paste9NormKey(keys[i]) !== names[n]) continue;
+      var value = meta[keys[i]];
+      if (value !== undefined && value !== null && value !== "" && typeof value !== "object") return value;
+    }
   }
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    date: paste9Date(paste9Pick(raw, ["date", "tanggal", "time", "timestamp", "day", "hari", "bulan", "month", "year", "tahun", "x"])),
-    value: paste9Number(paste9Pick(raw, ["value", "nilai", "price", "harga", "amount", "jumlah", "close", "closing", "penutupan", "y"])),
-    label: String(paste9Pick(raw, ["label", "nama", "name", "title", "judul", "keterangan"]) || "").slice(0, 120),
-    note: String(paste9Pick(raw, ["note", "catatan", "notes", "keterangan2"]) || "").slice(0, 500)
-  };
+  return undefined;
+}
+function paste9MetaText(meta, names) {
+  var value = paste9MetaPick(meta, names);
+  return value === undefined ? "" : String(value).trim();
 }
 function paste9UnitParts(unit, prefix, suffix) {
   prefix = String(prefix || "").trim().slice(0, 12);
@@ -1552,42 +1786,410 @@ function paste9UnitParts(unit, prefix, suffix) {
   if (cur) return { unitPrefix: /^idr$/i.test(cur[1]) ? "Rp" : cur[1], unitSuffix: (cur[2] ? " " + cur[2] : "").slice(0, 24) };
   return { unitPrefix: "", unitSuffix: (" " + text).slice(0, 24) };
 }
-function paste9Extract(root) {
-  if (Array.isArray(root)) return { arr: root, meta: {} };
-  if (!root || typeof root !== "object") return null;
-  if (root.dataset && typeof root.dataset === "object") {
-    var nested = paste9Extract(root.dataset);
-    if (nested) return { arr: nested.arr, meta: Object.assign({}, root, nested.meta) };
+function paste9CurrencyPrefix(token) {
+  if (token === "idr" || token === "rp" || token === "rupiah") return "Rp";
+  if (token === "usd" || token === "dollar" || token === "dolar") return "$";
+  if (token === "eur" || token === "euro") return "€";
+  if (token === "gbp") return "£";
+  if (token === "jpy" || token === "yen") return "¥";
+  return "";
+}
+function paste9CandidateUnit(key, meta) {
+  var norm = paste9NormKey(key);
+  var tokens = norm.split("_").filter(Boolean);
+  if (tokens.indexOf("persen") >= 0 || tokens.indexOf("percent") >= 0 || tokens.indexOf("percentage") >= 0) {
+    return { unitPrefix: "", unitSuffix: "%" };
   }
-  var keys = ["points", "data", "observations", "items", "records", "values", "history", "prices", "harga", "series"];
-  for (var i = 0; i < keys.length; i += 1) {
-    var candidate = paste9Pick(root, [keys[i]]);
-    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
-      var nestedMap = paste9Extract(candidate);
-      if (nestedMap) return { arr: nestedMap.arr, meta: Object.assign({}, root, nestedMap.meta) };
-      continue;
+  var prefix = "";
+  for (var i = 0; i < tokens.length; i += 1) {
+    prefix = paste9CurrencyPrefix(tokens[i]);
+    if (prefix) break;
+  }
+  var suffix = "";
+  var perIdx = tokens.indexOf("per");
+  if (perIdx >= 0 && perIdx < tokens.length - 1) {
+    var denom = tokens.slice(perIdx + 1).join(" ");
+    if (denom === "metric ton" || denom === "tonne") denom = "ton";
+    suffix = "/" + denom;
+  }
+  var metaUnit = paste9MetaText(meta, ["unit", "satuan", "units"]);
+  if (!suffix && metaUnit) {
+    var unitNorm = paste9NormKey(metaUnit);
+    if (unitNorm === "metric_ton" || unitNorm === "tonne") suffix = "/ton";
+    else if (/^(ton|liter|litre|kg|gram|barrel|barel|m3|meter|hektar|ha|ons|galon|gallon)$/.test(unitNorm)) {
+      suffix = "/" + unitNorm;
+    } else if (unitNorm === "persen" || unitNorm === "percent" || metaUnit === "%") suffix = "%";
+    else {
+      var parts = paste9UnitParts(metaUnit, "", "");
+      if (!prefix) prefix = parts.unitPrefix;
+      suffix = parts.unitSuffix;
     }
-    if (!Array.isArray(candidate) || !candidate.length) continue;
-    var first = candidate[0];
-    if (first && typeof first === "object" && !Array.isArray(first)) {
-      var inner = paste9Pick(first, ["data", "points", "observations", "values"]);
-      if (Array.isArray(inner) && inner.length) {
-        return { arr: inner, meta: Object.assign({}, root, first) };
-      }
-    }
-    return { arr: candidate, meta: root };
   }
-  var entries = Object.keys(root).filter(function (key) { return paste9Date(key); });
-  if (entries.length >= 2) {
-    return {
-      arr: entries.map(function (key) {
-        var v = root[key];
-        return v && typeof v === "object" ? Object.assign({ date: key }, v) : { date: key, value: v };
-      }),
-      meta: root
-    };
+  if (!prefix) {
+    var currency = paste9MetaText(meta,
+      ["currency_converted", "currency", "mata_uang", "matauang", "currency_original"]).toLowerCase();
+    prefix = paste9CurrencyPrefix(paste9NormKey(currency));
+    if (!prefix && currency === "rp") prefix = "Rp";
   }
+  return { unitPrefix: prefix, unitSuffix: suffix.slice(0, 24) };
+}
+function paste9ColumnLabel(key) {
+  if (String(key).indexOf("__col") === 0) return "Kolom " + (Number(String(key).slice(5)) + 1);
+  return String(key).replace(/[_-]+/g, " ").trim().split(/\s+/).map(function (word) {
+    var upper = word.toUpperCase();
+    if (/^(IDR|USD|EUR|GBP|JPY|RP|LME|RON|HPM)$/.test(upper)) return upper === "RP" ? "Rp" : upper;
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }).join(" ");
+}
+function paste9RowKeys(rows) {
+  var keys = [], seen = {};
+  rows.forEach(function (row) {
+    if (!paste9IsPlainObject(row)) return;
+    Object.keys(row).forEach(function (key) {
+      if (!seen[key]) { seen[key] = true; keys.push(key); }
+    });
+  });
+  return keys;
+}
+function paste9YearValue(raw) {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1000 && raw <= 9999) return raw;
+  var text = String(raw == null ? "" : raw).trim();
+  if (/^\d{4}$/.test(text)) return Number(text);
   return null;
+}
+function paste9MonthValue(raw) {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 12) return raw;
+  var text = String(raw == null ? "" : raw).trim().toLowerCase();
+  if (/^\d{1,2}$/.test(text) && +text >= 1 && +text <= 12) return Number(text);
+  return paste9Months[text] || null;
+}
+function paste9DayValue(raw) {
+  var value = typeof raw === "number" ? raw : (/^\d{1,2}$/.test(String(raw || "").trim()) ? Number(raw) : null);
+  return value !== null && Number.isInteger(value) && value >= 1 && value <= 31 ? value : null;
+}
+function paste9DateSpec(rows) {
+  var sample = rows.slice(0, 500);
+  if (sample.length && Array.isArray(sample[0])) {
+    var arrayDates = sample.filter(function (row) { return Array.isArray(row) && paste9Date(row[0]); }).length;
+    return arrayDates >= Math.min(2, sample.length)
+      ? { type: "array", index: 0, label: "Kolom 1", score: 60, count: arrayDates } : null;
+  }
+  var keys = paste9RowKeys(sample);
+  function bestKey(names, check) {
+    var best = null;
+    keys.forEach(function (key) {
+      if (names.indexOf(paste9NormKey(key)) < 0) return;
+      var count = sample.filter(function (row) {
+        return paste9IsPlainObject(row) && check(row[key]) !== null;
+      }).length;
+      if (count >= Math.min(2, sample.length) && (!best || count > best.count)) best = { key: key, count: count };
+    });
+    return best;
+  }
+  var year = bestKey(["year", "tahun", "yr"], paste9YearValue);
+  var month = bestKey(["month", "bulan", "mo"], paste9MonthValue);
+  var day = bestKey(["day", "hari", "tanggal_hari", "date_day"], paste9DayValue);
+  var candidates = [];
+  if (year) {
+    candidates.push({
+      type: month || day ? "ymd" : "field", key: year.key,
+      yearKey: year.key, monthKey: month ? month.key : null, dayKey: day ? day.key : null,
+      label: [year.key, month && month.key, day && day.key].filter(Boolean).join(" + "),
+      score: month || day ? 80 : 55, count: year.count
+    });
+  }
+  keys.forEach(function (key) {
+    var norm = paste9NormKey(key);
+    if (month && key === month.key) return;
+    if (day && key === day.key) return;
+    if (year && key === year.key) return;
+    var nameScore = 0;
+    if (/^(date|dates|tanggal|tgl)$/.test(norm)) nameScore = 70;
+    else if (/^(time|timestamp|datetime|waktu)$/.test(norm)) nameScore = 65;
+    else if (/^(periode|period|bulan_tahun|month_year|tahun_bulan|year_month)$/.test(norm)) nameScore = 62;
+    else if (/^(month|bulan)$/.test(norm)) nameScore = 45;
+    else if (norm === "x") nameScore = 35;
+    else if (/(date|tanggal|periode|period|timestamp)/.test(norm)) nameScore = 55;
+    var count = 0;
+    sample.forEach(function (row) {
+      if (!paste9IsPlainObject(row)) return;
+      var raw = row[key];
+      if (raw === undefined || raw === null || raw === "") return;
+      var yearLike = paste9YearValue(raw) !== null;
+      if (yearLike && nameScore < 35) return;
+      if (typeof raw === "number" && raw >= 0 && raw < 1e9 && !yearLike) return;
+      if (paste9Date(raw)) count += 1;
+    });
+    if (count >= Math.min(2, sample.length) && (nameScore > 0 || count >= Math.max(2, sample.length * 0.8))) {
+      candidates.push({
+        type: "field", key: key, label: key,
+        score: nameScore + (count / Math.max(1, sample.length)) * 10, count: count
+      });
+    }
+  });
+  candidates.sort(function (a, b) { return b.score - a.score || b.count - a.count; });
+  return candidates[0] || null;
+}
+function paste9RowDate(row, spec) {
+  if (!spec) return null;
+  if (spec.type === "array") return Array.isArray(row) ? paste9Date(row[spec.index || 0]) : null;
+  if (!paste9IsPlainObject(row)) return null;
+  if (spec.type === "ymd") {
+    var year = paste9YearValue(row[spec.yearKey]);
+    if (!year) return null;
+    var month = spec.monthKey ? paste9MonthValue(row[spec.monthKey]) : 1;
+    var day = spec.dayKey ? paste9DayValue(row[spec.dayKey]) : 1;
+    return paste9ValidDate(year, month || 1, day || 1);
+  }
+  return paste9Date(row[spec.key]);
+}
+function paste9ValueCandidates(rows, dateSpec, meta) {
+  var sample = rows.slice(0, 500);
+  var currencyPref = paste9MetaText(meta,
+    ["currency_converted", "currency", "mata_uang", "matauang"]).toLowerCase();
+  var candidates = [];
+  function consider(key, label, order) {
+    var norm = paste9NormKey(key);
+    var present = 0, numeric = 0, yearLike = 0, percentLike = 0, rpLike = 0, dollarLike = 0;
+    sample.forEach(function (row) {
+      var raw = Array.isArray(row)
+        ? row[Number(String(key).slice(5))]
+        : paste9IsPlainObject(row) ? row[key] : undefined;
+      if (raw === undefined || raw === null || raw === "") return;
+      present += 1;
+      var value = paste9Number(raw);
+      if (value !== null) {
+        numeric += 1;
+        if (paste9YearValue(raw) !== null) yearLike += 1;
+        if (typeof raw === "string") {
+          if (raw.indexOf("%") >= 0) percentLike += 1;
+          if (/rp|idr/i.test(raw)) rpLike += 1;
+          if (raw.indexOf("$") >= 0 || /usd/i.test(raw)) dollarLike += 1;
+        }
+      }
+    });
+    if (numeric < Math.min(2, sample.length)) return;
+    if (present && numeric / present < 0.4) return;
+    var tokens = norm.split("_").filter(Boolean);
+    var score = 5 + (numeric / Math.max(1, sample.length)) * 10;
+    if (/^(value|nilai)$/.test(norm)) score += 60;
+    else if (/^(price|harga)$/.test(norm)) score += 58;
+    else if (/^(amount|jumlah|total|close|closing|penutupan|kurs)$/.test(norm)) score += 52;
+    else if (/(value|nilai|price|harga|amount|total|close)/.test(norm)) score += 40;
+    else if (norm === "y") score += 30;
+    if (tokens.some(function (token) { return !!paste9CurrencyPrefix(token); })) score += 18;
+    if (tokens.indexOf("per") >= 0) score += 8;
+    if (/(ton|liter|kg|barrel|barel|gram|ons)/.test(norm)) score += 4;
+    if (/(change|perubahan|persen|percent|growth|pertumbuhan|selisih|diff|volume|populasi|population)/.test(norm)) score -= 35;
+    if (/(exchange|kurs_tukar)/.test(norm)) score -= 25;
+    var isIdr = tokens.indexOf("idr") >= 0 || tokens.indexOf("rp") >= 0 || tokens.indexOf("rupiah") >= 0;
+    var isUsd = tokens.indexOf("usd") >= 0 || tokens.indexOf("dollar") >= 0 || tokens.indexOf("dolar") >= 0;
+    if (currencyPref === "idr" || currencyPref === "rp" || currencyPref === "rupiah") {
+      if (isIdr) score += 80;
+    } else if (currencyPref === "usd" || currencyPref === "dollar") {
+      if (isUsd) score += 80;
+    } else if (isIdr) score += 25;
+    if (numeric && yearLike === numeric && score < 45) return;
+    var unit = paste9CandidateUnit(key, meta);
+    if (numeric && percentLike / numeric >= 0.5) unit = { unitPrefix: "", unitSuffix: "%" };
+    else if (!unit.unitPrefix && numeric && rpLike / numeric >= 0.5) unit.unitPrefix = "Rp";
+    else if (!unit.unitPrefix && numeric && dollarLike / numeric >= 0.5) unit.unitPrefix = "$";
+    candidates.push({
+      key: key, label: label, score: score, order: order, numeric: numeric,
+      unitPrefix: unit.unitPrefix, unitSuffix: unit.unitSuffix
+    });
+  }
+  if (sample.length && Array.isArray(sample[0])) {
+    var width = sample.reduce(function (max, row) {
+      return Array.isArray(row) ? Math.max(max, row.length) : max;
+    }, 0);
+    for (var idx = 1; idx < width; idx += 1) consider("__col" + idx, "Kolom " + (idx + 1), idx);
+  } else {
+    var excluded = {};
+    if (dateSpec) {
+      [dateSpec.key, dateSpec.yearKey, dateSpec.monthKey, dateSpec.dayKey].forEach(function (key) {
+        if (key) excluded[key] = true;
+      });
+    }
+    paste9RowKeys(sample).forEach(function (key, order) {
+      var norm = paste9NormKey(key);
+      if (excluded[key]) return;
+      if (/^(id|index|no|nomor|year|tahun|month|bulan|day|hari|date|tanggal|time|timestamp|periode|period|label|nama|name|title|judul|note|catatan|notes|source|sumber|unit|satuan|currency|mata_uang)$/.test(norm)) return;
+      consider(key, paste9ColumnLabel(key), order);
+    });
+  }
+  candidates.sort(function (a, b) { return b.score - a.score || a.order - b.order; });
+  return candidates;
+}
+function paste9AnalyzeRows(rows, meta, selectedKey) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  var dateSpec = paste9DateSpec(rows);
+  var candidates = paste9ValueCandidates(rows, dateSpec, meta);
+  var selected = null;
+  candidates.forEach(function (candidate) {
+    if (selectedKey && candidate.key === selectedKey) selected = candidate;
+  });
+  if (!selected) selected = candidates[0] || null;
+  var labelKey = null, noteKey = null;
+  paste9RowKeys(rows.slice(0, 50)).forEach(function (key) {
+    var norm = paste9NormKey(key);
+    if (!labelKey && /^(label|event|momen|moment|keterangan)$/.test(norm)) labelKey = key;
+    if (!noteKey && /^(note|catatan|notes|description|deskripsi)$/.test(norm)) noteKey = key;
+  });
+  var byDate = {}, duplicates = 0, invalid = 0;
+  if (dateSpec && selected) {
+    rows.forEach(function (row) {
+      var date = paste9RowDate(row, dateSpec);
+      var rawValue = Array.isArray(row)
+        ? row[Number(String(selected.key).slice(5))]
+        : paste9IsPlainObject(row) ? row[selected.key] : undefined;
+      var value = paste9Number(rawValue);
+      if (!date || value === null || !isFinite(value)) { invalid += 1; return; }
+      if (byDate[date]) duplicates += 1;
+      byDate[date] = {
+        date: date, value: value,
+        label: labelKey && paste9IsPlainObject(row) ? String(row[labelKey] || "").slice(0, 120)
+          : Array.isArray(row) && row[2] != null && selected.key === "__col1" ? String(row[2]).slice(0, 120) : "",
+        note: noteKey && paste9IsPlainObject(row) ? String(row[noteKey] || "").slice(0, 500)
+          : Array.isArray(row) && row[3] != null && selected.key === "__col1" ? String(row[3]).slice(0, 500) : ""
+      };
+    });
+  } else {
+    invalid = rows.length;
+  }
+  var points = Object.keys(byDate).sort().map(function (date) { return byDate[date]; });
+  var detectedColumns = rows.length && Array.isArray(rows[0])
+    ? ["Kolom 1", "Kolom 2", "Kolom 3"].slice(0, Math.min(3, rows[0].length))
+    : paste9RowKeys(rows.slice(0, 50));
+  return {
+    dateSpec: dateSpec, candidates: candidates, selected: selected,
+    points: points, duplicates: duplicates, invalid: invalid,
+    detectedColumns: detectedColumns
+  };
+}
+function paste9CollectCandidates(root) {
+  var out = [], seen = new Set();
+  function addRows(rows, path, chain, kind) {
+    if (Array.isArray(rows) && rows.length && out.length < 300) {
+      out.push({ rows: rows, path: path || "(akar)", chain: chain || [], kind: kind || "array" });
+    }
+  }
+  function visit(node, path, chain, depth) {
+    if (!node || typeof node !== "object" || depth > 8 || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      addRows(node, path, chain, "array");
+      node.forEach(function (item, idx) {
+        if (item && typeof item === "object") {
+          visit(item, path + "[" + idx + "]",
+            chain.concat(paste9IsPlainObject(item) ? [item] : []), depth + 1);
+        }
+      });
+      return;
+    }
+    var keys = Object.keys(node);
+    var dateKeys = keys.filter(function (key) { return paste9Date(key); });
+    if (dateKeys.length >= 2) {
+      addRows(dateKeys.map(function (key) {
+        var value = node[key];
+        return paste9IsPlainObject(value)
+          ? Object.assign({ date: key }, value)
+          : { date: key, value: value };
+      }), path, chain.concat([node]), "map");
+    }
+    var labels = paste9Pick(node, ["labels", "label", "categories"]);
+    var datasets = paste9Pick(node, ["datasets", "series"]);
+    if (Array.isArray(labels) && Array.isArray(datasets)) {
+      datasets.forEach(function (series) {
+        if (!paste9IsPlainObject(series)) return;
+        var values = paste9Pick(series, ["data", "values", "points"]);
+        if (!Array.isArray(values)) return;
+        addRows(labels.map(function (label, idx) {
+          return { date: label, value: values[idx] };
+        }), path + ".datasets", chain.concat([node, series]), "chart");
+      });
+    }
+    var arrayKeys = keys.filter(function (key) {
+      return Array.isArray(node[key]) && node[key].length >= 2 &&
+        node[key].every(function (item) { return item === null || typeof item !== "object"; });
+    });
+    if (arrayKeys.length >= 2) {
+      var length = Math.max.apply(null, arrayKeys.map(function (key) { return node[key].length; }));
+      var columnRows = [];
+      for (var i = 0; i < length; i += 1) {
+        var row = {};
+        arrayKeys.forEach(function (key) { row[key] = node[key][i]; });
+        columnRows.push(row);
+      }
+      addRows(columnRows, path, chain.concat([node]), "columns");
+    }
+    keys.forEach(function (key) {
+      var value = node[key];
+      if (value && typeof value === "object") {
+        visit(value, path ? path + "." + key : key, chain.concat([node]), depth + 1);
+      }
+    });
+  }
+  visit(root, "", [], 0);
+  return out;
+}
+var paste9TopicNames = {
+  nickel: "Nikel", gold: "Emas", silver: "Perak", copper: "Tembaga", tin: "Timah",
+  aluminum: "Aluminium", aluminium: "Aluminium", zinc: "Seng", lead: "Timbal",
+  coal: "Batu Bara", "palm oil": "Sawit", "crude oil": "Minyak Mentah", oil: "Minyak",
+  rice: "Beras", sugar: "Gula", coffee: "Kopi", cocoa: "Kakao", rubber: "Karet",
+  wheat: "Gandum", corn: "Jagung", soybean: "Kedelai", bitcoin: "Bitcoin",
+  ethereum: "Ethereum", gasoline: "Bensin", diesel: "Solar"
+};
+function paste9TopicTitle(meta) {
+  var explicit = paste9MetaText(meta, ["title", "judul"]);
+  if (explicit && !/^(data|dataset|prices?|harga)$/i.test(explicit)) return explicit.slice(0, 120);
+  var topic = paste9MetaText(meta,
+    ["commodity", "komoditas", "product", "produk", "item", "subject", "topik", "name", "nama", "label"]);
+  if (topic) {
+    var indo = paste9TopicNames[topic.toLowerCase()];
+    if (indo) return "Harga " + indo;
+    if (/harga|price/i.test(topic)) return topic.slice(0, 120);
+    var priceContext = paste9MetaText(meta, ["market", "benchmark", "price_source", "currency_converted", "unit"]);
+    if (priceContext || topic.split(/\s+/).length <= 3) {
+      return ("Harga " + topic.charAt(0).toUpperCase() + topic.slice(1)).slice(0, 120);
+    }
+    return topic.slice(0, 120);
+  }
+  return explicit ? explicit.slice(0, 120) : "Dataset hasil paste";
+}
+function paste9SourceNote(meta) {
+  var parts = [];
+  var explicit = paste9MetaText(meta, ["source_note", "sourcenote", "source", "sumber", "price_source"]);
+  if (explicit) parts.push(/^sumber/i.test(explicit) ? explicit : "Sumber: " + explicit);
+  var sources = meta && (meta.sources || meta.source);
+  if (paste9IsPlainObject(sources)) {
+    var urls = Object.keys(sources).map(function (key) { return String(sources[key] || ""); })
+      .filter(function (value) { return /^https?:\/\//.test(value); }).slice(0, 2);
+    if (urls.length) parts.push(urls.join(" · "));
+  }
+  var exchange = meta && meta.exchange_rate;
+  if (paste9IsPlainObject(exchange)) {
+    var rate = paste9Number(exchange.usd_to_idr || exchange.rate || exchange.value);
+    if (rate) {
+      parts.push("Kurs acuan 1 USD = Rp" +
+        rate.toLocaleString("id-ID", { maximumFractionDigits: 2 }) +
+        (exchange.date ? " (" + exchange.date + ")" : "") +
+        (exchange.source ? ", " + exchange.source : ""));
+    }
+  }
+  var quality = meta && meta.data_quality;
+  if (paste9IsPlainObject(quality) && Array.isArray(quality.limitations) && quality.limitations.length) {
+    parts.push("Catatan: " + quality.limitations.slice(0, 2).join(" "));
+  }
+  return parts.join(". ").replace(/\.\./g, ".").slice(0, 600);
+}
+function paste9Description(meta) {
+  var explicit = paste9MetaText(meta, ["description", "deskripsi"]);
+  if (explicit) return explicit.slice(0, 600);
+  var bits = ["market", "benchmark", "period", "data_frequency", "country_context"]
+    .map(function (key) { return paste9MetaText(meta, [key]); }).filter(Boolean);
+  return bits.join(" · ").slice(0, 600);
 }
 function paste9FormatValue(value, prefix, suffix) {
   var abs = Math.abs(value);
@@ -1596,8 +2198,60 @@ function paste9FormatValue(value, prefix, suffix) {
     : Math.round(value).toLocaleString("id-ID");
   return (prefix || "") + text + (suffix || "");
 }
-function paste9AutoNarration(points, unitPrefix, unitSuffix) {
+function paste9NarrationValue(value, prefix, suffix) {
+  var abs = Math.abs(value);
+  function compact(divisor, word) {
+    var text = (value / divisor).toLocaleString("id-ID", {
+      minimumFractionDigits: 0, maximumFractionDigits: 1
+    });
+    return (prefix || "") + text + " " + word + (suffix || "");
+  }
+  if (abs >= 1e12) return compact(1e12, "triliun");
+  if (abs >= 1e9) return compact(1e9, "miliar");
+  if (abs >= 1e6) return compact(1e6, "juta");
+  return paste9FormatValue(value, prefix, suffix);
+}
+function paste9TopicName(title, topicText) {
+  var text = String(title || "").trim();
+  var match = text.match(/^harga\s+["“]?(.+?)["”]?(?:\s+dari\s+awal.*)?$/i);
+  var topic = match ? match[1].trim() : text;
+  if (!topic || /^dataset hasil paste$/i.test(topic)) return "data ini";
+  return topic.charAt(0).toLowerCase() + topic.slice(1);
+}
+function paste9OutroText(title, topicText) {
+  var hay = (String(title || "") + " " + String(topicText || "")).toLowerCase();
+  if (/\b(pertamax|pertalite|bbm|bensin|solar|lpg|gasoline|diesel|fuel)\b/.test(hay)) {
+    return "Nah, mau bahas apa lagi nih? Pertalite kah, Solar, atau LPG?";
+  }
+  if (/\b(bitcoin|ethereum|crypto|kripto|solana|dogecoin)\b/.test(hay)) {
+    return "Nah, mau bahas apa lagi nih? Ethereum kah, Solana, atau emas?";
+  }
+  if (/\b(sawit|palm|beras|rice|gula|sugar|kopi|coffee|kakao|cocoa|karet|rubber|gandum|wheat|jagung|corn|kedelai|soybean|pangan|agri\w*)\b/.test(hay)) {
+    if (/\b(sawit|palm)\b/.test(hay)) return "Nah, mau bahas apa lagi nih? Kopi kah, kakao, atau karet?";
+    return "Nah, mau bahas apa lagi nih? Sawit kah, kopi, atau kakao?";
+  }
+  if (/\b(kurs|dolar|dollar|usd|rupiah|currency|exchange)\b|mata uang/.test(hay) &&
+      !/\b(nikel|nickel|emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|coal|komoditas|commodity|metal|logam)\b|batu bara/.test(hay)) {
+    return "Nah, mau bahas apa lagi nih? Emas kah, inflasi, atau IHSG?";
+  }
+  if (/\b(saham|ihsg|stock|index|indeks)\b/.test(hay)) {
+    return "Nah, mau bahas apa lagi nih? IHSG kah, emas, atau Bitcoin?";
+  }
+  if (/\b(nikel|nickel)\b/.test(hay)) {
+    return "Nah, mau bahas apa lagi nih? Sawit kah, emas, atau batu bara?";
+  }
+  if (/\b(emas|gold|perak|silver|tembaga|copper|timah|tin|aluminium|aluminum|seng|zinc|logam|metal|komoditas|commodity|coal|minyak|oil)\b|batu bara/.test(hay)) {
+    if (/\b(emas|gold)\b/.test(hay)) return "Nah, mau bahas apa lagi nih? Perak kah, nikel, atau sawit?";
+    if (/\bcoal\b|batu bara/.test(hay)) return "Nah, mau bahas apa lagi nih? Nikel kah, sawit, atau emas?";
+    return "Nah, mau bahas apa lagi nih? Sawit kah, emas, atau batu bara?";
+  }
+  return "Nah, mau bahas apa lagi nih? Emas kah, sawit, atau batu bara?";
+}
+function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
+  context = context || {};
   var n = points.length;
+  var title = context.title || "";
+  var topic = paste9TopicName(title, context.topicText);
   var maxIdx = 0, minIdx = 0;
   points.forEach(function (pt, i) {
     if (pt.value > points[maxIdx].value) maxIdx = i;
@@ -1612,30 +2266,70 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix) {
     changes.push({ i: i, score: score, diff: diff });
   }
   changes.sort(function (a, b) { return b.score - a.score; });
-  for (var c = 0; c < changes.length && Object.keys(chosen).length < 8; c += 1) {
+  var maxDataClips = Math.min(12, Math.max(4, n));
+  for (var c = 0; c < changes.length && Object.keys(chosen).length < maxDataClips; c += 1) {
     var idx = changes[c].i;
-    if (chosen[idx] || chosen[idx - 1] || chosen[idx + 1]) continue;
+    if (chosen[idx]) continue;
+    var crowded = Object.keys(chosen).some(function (other) {
+      return Math.abs(Number(other) - idx) <= 1 && Number(other) !== 0 && Number(other) !== n - 1;
+    });
+    if (crowded && Object.keys(chosen).length >= 8) continue;
     chosen[idx] = true;
   }
-  var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; }).slice(0, 8);
-  if (indices.indexOf(n - 1) < 0) indices[indices.length - 1] = n - 1;
-  indices.sort(function (a, b) { return a - b; });
-  var clips = indices.map(function (idx) {
+  var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
+  var firstVal = paste9NarrationValue(points[0].value, unitPrefix, unitSuffix);
+  var riseWords = ["Eh, naik lagi!", "Nah, mulai ngegas!", "Wih, naik nih!", "Gas terus, naik lagi!"];
+  var fallWords = ["Eh, turun nih.", "Waduh, meluncur turun.", "Nah, lagi napas dulu.", "Turun lagi nih."];
+  var riseCount = 0, fallCount = 0;
+  var clips = indices.map(function (idx, position) {
     var pt = points[idx];
-    var val = paste9FormatValue(pt.value, unitPrefix, unitSuffix);
+    var val = paste9NarrationValue(pt.value, unitPrefix, unitSuffix);
+    var year = pt.date.slice(0, 4);
     var caption;
-    if (idx === 0) caption = "Mulai dari " + val + " pada " + pt.date.slice(0, 4) + ". Lihat perjalanan grafiknya!";
-    else if (idx === n - 1) caption = "Terakhir di " + val + ". Menurutmu lanjut naik atau turun?";
-    else if (idx === maxIdx) caption = "Rekor tertinggi! " + val + " pada " + et(pt.date, "id") + ".";
-    else if (idx === minIdx) caption = "Titik terendah " + val + " pada " + et(pt.date, "id") + ".";
-    else if (pt.value >= points[idx - 1].value) caption = "Naik tajam ke " + val + "! Grafiknya ngegas.";
-    else caption = "Turun ke " + val + ". Grafiknya lagi napas dulu.";
-    if (pt.label && caption.indexOf(pt.label) < 0) caption += " " + pt.label + ".";
+    if (idx === 0) {
+      caption = "Wah, harga " + topic + " dulu cuma " + val +
+        "! Sekarang jadi berapa? Gas, kita kejar grafiknya!";
+      if (topic === "data ini") {
+        caption = "Wah, dulu cuma " + val + "! Sekarang jadi berapa? Gas, kita kejar grafiknya!";
+      }
+    } else if (idx === n - 1) {
+      var ratio = points[0].value !== 0 ? pt.value / points[0].value : 0;
+      caption = ratio >= 1.5
+        ? "Terakhir di " + val + ". Dari " + firstVal + ", jauh banget ya!"
+        : ratio > 0 && ratio <= 0.67
+          ? "Terakhir di " + val + ". Dari " + firstVal + ", turunnya kerasa banget!"
+          : "Terakhir di " + val + ". Nah, menurutmu habis ini lanjut ke mana?";
+    } else if (idx === maxIdx) {
+      caption = "Rekor tertinggi! " + val + " di " + year + ". Ini puncaknya, gila sih!";
+    } else if (idx === minIdx) {
+      caption = "Nah, titik terendahnya " + val + " di " + year + ". Dari sini makin seru.";
+    } else {
+      var prevValue = points[idx - 1].value;
+      var pct = prevValue !== 0 ? Math.round(Math.abs((pt.value - prevValue) / prevValue) * 100) : 0;
+      if (pt.value >= prevValue) {
+        caption = (pct >= 50 ? "Waduh, ngegas banget! " : riseWords[riseCount % riseWords.length] + " ") +
+          year + " tembus " + val + (pct >= 20 ? ", naik " + pct + "%!" : ". Grafiknya semangat banget!");
+        riseCount += 1;
+      } else {
+        caption = (pct >= 40 ? "Waduh, anjlok! " : fallWords[fallCount % fallWords.length] + " ") +
+          year + " di " + val + (pct >= 20 ? ", turun " + pct + "%." : ". Kita lihat bangkit lagi nggak.");
+        fallCount += 1;
+      }
+    }
+    if (pt.label && pt.label.length <= 40 && caption.indexOf(pt.label) < 0 &&
+        caption.length + pt.label.length < 145) {
+      caption += " " + pt.label + ".";
+    }
     caption = caption.slice(0, 160);
     return {
       id: "paste-" + pt.date + "-" + idx, date: pt.date, caption: caption,
       durationSeconds: nar9TypedDuration(caption), autoTyped: true
     };
+  });
+  var outro = paste9OutroText(title, context.topicText);
+  clips.push({
+    id: "paste-outro-" + points[n - 1].date, date: points[n - 1].date, caption: outro,
+    durationSeconds: nar9TypedDuration(outro), autoTyped: true
   });
   return { language: "id", autoGenerated: true, clips: clips };
 }
@@ -1657,38 +2351,64 @@ function paste9ProvidedNarration(meta, points) {
   }).filter(Boolean);
   return clips.length ? { language: narration.language || "id", clips: clips } : null;
 }
-function paste9Finish(rawPoints, meta, format) {
-  var byDate = {}, duplicates = 0, invalid = 0;
-  rawPoints.forEach(function (raw) {
-    var pt = paste9Point(raw);
-    if (!pt || !pt.date || pt.value === null || !isFinite(pt.value)) { invalid += 1; return; }
-    if (byDate[pt.date]) duplicates += 1;
-    byDate[pt.date] = pt;
-  });
-  var points = Object.keys(byDate).sort().map(function (date) { return byDate[date]; });
-  if (points.length < 2) {
-    throw new Error("Datanya belum cukup: butuh minimal 2 titik dengan tanggal dan nilai angka yang valid" +
-      (invalid ? " (" + invalid + " baris tidak terbaca)" : "") + ".");
+function paste9FinishCandidate(candidate, meta, format, selectedKey) {
+  var analysis = paste9AnalyzeRows(candidate.rows, meta, selectedKey);
+  if (!analysis || analysis.points.length < 2) {
+    var columns = analysis && analysis.detectedColumns.length
+      ? analysis.detectedColumns.join(", ") : "tidak ada";
+    var detail = !analysis || !analysis.dateSpec
+      ? "Kolom tanggalnya belum ketemu"
+      : !analysis.selected
+        ? "Kolom nilainya belum ketemu"
+        : "Titik validnya baru " + analysis.points.length;
+    throw new Error("Datanya belum cukup: butuh minimal 2 titik dengan tanggal dan nilai angka yang valid. " +
+      detail + ". Kolom yang terdeteksi: " + columns +
+      (analysis && analysis.invalid ? " (" + analysis.invalid + " baris tidak terbaca)" : "") +
+      ". Cek nama kolom tanggal (date/tanggal/year+tahun) dan nilai (value/nilai/price/harga) ya.");
   }
-  var unit = paste9UnitParts(
-    paste9Pick(meta, ["unit", "satuan", "currency", "matauang", "mata_uang"]),
-    paste9Pick(meta, ["unitprefix", "prefix", "satuan_depan"]),
-    paste9Pick(meta, ["unitsuffix", "suffix", "satuan_belakang"])
-  );
-  var title = String(paste9Pick(meta, ["title", "judul", "name", "nama", "label"]) || "Dataset hasil paste").trim().slice(0, 120);
-  var narration = paste9ProvidedNarration(meta, points) ||
-    paste9AutoNarration(points, unit.unitPrefix, unit.unitSuffix);
+  var title = paste9TopicTitle(meta);
+  var selected = analysis.selected;
+  var explicitUnit = paste9UnitParts(null,
+    paste9MetaPick(meta, ["unit_prefix", "unitprefix", "prefix", "satuan_depan"]),
+    paste9MetaPick(meta, ["unit_suffix", "unitsuffix", "suffix", "satuan_belakang"]));
+  var genericSelected = /^(value|nilai|price|harga|amount|jumlah|total|y|__col1)$/.test(paste9NormKey(selected.key));
+  var unit = (explicitUnit.unitPrefix || explicitUnit.unitSuffix) && genericSelected
+    ? explicitUnit
+    : { unitPrefix: selected.unitPrefix, unitSuffix: selected.unitSuffix };
+  if (!unit.unitPrefix && !unit.unitSuffix) {
+    unit = paste9UnitParts(paste9MetaText(meta, ["unit", "satuan"]), "", "");
+  }
+  var topicText = [
+    title,
+    paste9MetaText(meta, ["commodity", "komoditas", "category", "kategori", "market", "benchmark", "name", "nama"]),
+    selected.label,
+    paste9MetaText(meta, ["unit", "satuan"])
+  ].filter(Boolean).join(" ");
+  var narration = paste9ProvidedNarration(meta, analysis.points) ||
+    paste9AutoNarration(analysis.points, unit.unitPrefix, unit.unitSuffix,
+      { title: title, topicText: topicText });
   return {
     title: title,
     unitPrefix: unit.unitPrefix,
     unitSuffix: unit.unitSuffix,
-    description: String(paste9Pick(meta, ["description", "deskripsi"]) || "").slice(0, 600),
-    sourceNote: String(paste9Pick(meta, ["sourcenote", "source", "sumber", "source_note"]) || "").slice(0, 600),
-    points: points,
+    description: paste9Description(meta),
+    sourceNote: paste9SourceNote(meta),
+    points: analysis.points,
     narration: narration,
-    duplicates: duplicates,
-    invalid: invalid,
-    format: format
+    duplicates: analysis.duplicates,
+    invalid: analysis.invalid,
+    format: format,
+    valueColumns: analysis.candidates.map(function (candidateColumn) {
+      return {
+        key: candidateColumn.key, label: candidateColumn.label,
+        unitPrefix: candidateColumn.unitPrefix, unitSuffix: candidateColumn.unitSuffix
+      };
+    }),
+    selectedValueKey: selected.key,
+    dateColumnLabel: analysis.dateSpec ? analysis.dateSpec.label : "",
+    detectedColumns: analysis.detectedColumns,
+    arrayPath: candidate.path || "",
+    topicText: topicText
   };
 }
 function paste9CsvLine(line, delim) {
@@ -1706,31 +2426,35 @@ function paste9CsvLine(line, delim) {
   out.push(cur);
   return out.map(function (cell) { return cell.trim(); });
 }
-function paste9ParseCsv(text) {
+function paste9ParseCsv(text, selectedKey) {
   var lines = text.split(/\r?\n/).map(function (line) { return line.trim(); }).filter(Boolean);
   if (lines.length < 2) throw new Error("Formatnya belum dikenali. Paste JSON dataset, atau tabel CSV/TSV berisi tanggal dan nilai.");
   var delim = ["\t", ";", ","].sort(function (a, b) {
     return lines[0].split(b).length - lines[0].split(a).length;
   })[0];
   var rows = lines.map(function (line) { return paste9CsvLine(line, delim); });
-  var header = rows[0].map(function (cell) { return cell.toLowerCase(); });
-  var dateCol = header.findIndex(function (h) { return /tanggal|date|time|bulan|tahun|year/.test(h); });
-  var valueCol = header.findIndex(function (h) { return /nilai|value|harga|price|jumlah|amount|close/.test(h); });
-  var labelCol = header.findIndex(function (h) { return /label|nama|name|keterangan/.test(h); });
-  var noteCol = header.findIndex(function (h) { return /catatan|note/.test(h); });
-  var hasHeader = dateCol >= 0 || valueCol >= 0;
-  if (dateCol < 0) dateCol = 0;
-  if (valueCol < 0) valueCol = dateCol === 0 ? 1 : 0;
-  var raw = rows.slice(hasHeader ? 1 : 0).map(function (row) {
-    return {
-      date: row[dateCol], value: row[valueCol],
-      label: labelCol >= 0 ? row[labelCol] : row[2],
-      note: noteCol >= 0 ? row[noteCol] : row[3]
-    };
+  var first = rows[0];
+  var hasHeader = first.some(function (cell) {
+    return cell && !paste9Date(cell) && paste9Number(cell) === null;
   });
-  return paste9Finish(raw, {}, delim === "\t" ? "TSV" : "CSV");
+  var headers = hasHeader
+    ? first.map(function (cell, idx) { return cell || ("Kolom " + (idx + 1)); })
+    : first.map(function (cell, idx) { return "Kolom " + (idx + 1); });
+  var seenHeaders = {};
+  headers = headers.map(function (header) {
+    if (!seenHeaders[header]) { seenHeaders[header] = 1; return header; }
+    seenHeaders[header] += 1;
+    return header + " " + seenHeaders[header];
+  });
+  var objectRows = rows.slice(hasHeader ? 1 : 0).map(function (row) {
+    var obj = {};
+    headers.forEach(function (header, idx) { obj[header] = row[idx]; });
+    return obj;
+  });
+  return paste9FinishCandidate(
+    { rows: objectRows, path: "tabel", chain: [] }, {}, delim === "\t" ? "TSV" : "CSV", selectedKey);
 }
-function paste9Parse(text) {
+function paste9Parse(text, selectedKey) {
   var trimmed = String(text || "").trim();
   if (!trimmed) throw new Error("Kolom paste masih kosong.");
   if (trimmed[0] === "{" || trimmed[0] === "[") {
@@ -1740,14 +2464,31 @@ function paste9Parse(text) {
       throw new Error("JSON-nya belum valid: " + String(e && e.message || e).slice(0, 140) +
         ". Cek koma, tanda petik, dan kurungnya ya.");
     }
-    var extracted = paste9Extract(root);
-    if (!extracted) {
-      throw new Error("JSON terbaca, tapi daftar titik datanya tidak ketemu. Pakai field points/data/observations berisi {date, value}, atau array {date, value} langsung.");
+    var candidates = paste9CollectCandidates(root);
+    if (!candidates.length) {
+      var rootColumns = paste9IsPlainObject(root) ? Object.keys(root).join(", ") : "tidak ada";
+      throw new Error("JSON terbaca, tapi daftar titik datanya tidak ketemu. Kolom yang terdeteksi: " +
+        rootColumns + ". Pakai array berisi tanggal dan nilai, misalnya prices/data/points.");
     }
-    return paste9Finish(extracted.arr, extracted.meta || {}, "JSON");
+    var scored = candidates.map(function (candidate) {
+      var meta = paste9MetaBag(candidate.chain);
+      var analysis = paste9AnalyzeRows(candidate.rows, meta, null);
+      var lastSegment = String(candidate.path || "").split(".").pop().replace(/\[\d+\]$/, "");
+      var nameBonus = /^(prices|data|observations|records|items|results|points|values|history|series|harga)$/i
+        .test(lastSegment) ? 40 : 0;
+      var validRatio = analysis && candidate.rows.length
+        ? analysis.points.length / candidate.rows.length : 0;
+      var score = (analysis ? analysis.points.length : 0) * 100 + nameBonus +
+        validRatio * 50 + (analysis && analysis.selected ? analysis.selected.score : 0) -
+        String(candidate.path || "").split(".").length;
+      return { candidate: candidate, meta: meta, analysis: analysis, score: score };
+    }).sort(function (a, b) { return b.score - a.score; });
+    var best = scored[0];
+    return paste9FinishCandidate(best.candidate, best.meta, "JSON", selectedKey);
   }
-  return paste9ParseCsv(trimmed);
+  return paste9ParseCsv(trimmed, selectedKey);
 }
+
 function pasteDatasetPanel(props) {
   var textState = k.useState(""), text = textState[0], setText = textState[1];
   var titleState = k.useState(""), title = titleState[0], setTitle = titleState[1];
@@ -1755,12 +2496,13 @@ function pasteDatasetPanel(props) {
   var suffixState = k.useState(""), suffix = suffixState[0], setSuffix = suffixState[1];
   var statusState = k.useState({ text: "", tone: "" }), status = statusState[0], setStatus = statusState[1];
   var busyState = k.useState(false), busy = busyState[0], setBusy = busyState[1];
+  var valueKeyState = k.useState(""), valueKey = valueKeyState[0], setValueKey = valueKeyState[1];
   var autoRef = k.useRef({ title: "", prefix: "", suffix: "" });
   var parsed = k.useMemo(function () {
     if (!text.trim()) return null;
-    try { return { ok: true, data: paste9Parse(text) }; }
+    try { return { ok: true, data: paste9Parse(text, valueKey || undefined) }; }
     catch (e) { return { ok: false, error: e && e.message ? e.message : "Datanya belum bisa dibaca." }; }
-  }, [text]);
+  }, [text, valueKey]);
   k.useEffect(function () {
     if (!parsed || !parsed.ok) return;
     var d = parsed.data, auto = autoRef.current;
@@ -1787,7 +2529,8 @@ function pasteDatasetPanel(props) {
     try {
       var d = parsed.data;
       var narration = d.narration && d.narration.autoGenerated
-        ? paste9AutoNarration(d.points, prefix.trim(), suffix)
+        ? paste9AutoNarration(d.points, prefix.trim(), suffix,
+            { title: title.trim(), topicText: d.topicText })
         : d.narration;
       await props.onGenerate({
         title: title.trim(), unitPrefix: prefix.trim(), unitSuffix: suffix,
@@ -1839,6 +2582,41 @@ function pasteDatasetPanel(props) {
             " · rekor " + paste9FormatValue(peak.value, prefix.trim(), suffix) +
             " (" + et(peak.date, "id") + ") · " + d.narration.clips.length + " klip narasi otomatis"
         }),
+        c.jsx("div", {
+          style: { color: "var(--dim)", marginTop: 2 },
+          children: "Judul: " + d.title + " · satuan: " + ((prefix.trim() + suffix) || "—") +
+            " · kolom tanggal: " + d.dateColumnLabel +
+            " · kolom nilai: " + ((d.valueColumns.find(function (col) {
+              return col.key === d.selectedValueKey;
+            }) || {}).label || d.selectedValueKey) +
+            (d.arrayPath && d.arrayPath !== "(akar)" ? " · data dari: " + d.arrayPath : "")
+        }),
+        d.valueColumns.length > 1 ? c.jsxs("div", { style: { marginTop: 8 }, children: [
+          c.jsx("label", {
+            htmlFor: "paste-json-value-column",
+            style: { display: "block", fontSize: "0.8rem", fontWeight: 700, color: "var(--dim)", marginBottom: 4 },
+            children: "Kolom nilai yang dipakai grafik"
+          }),
+          c.jsx("select", {
+            id: "paste-json-value-column",
+            value: d.selectedValueKey,
+            disabled: props.disabled || busy,
+            "aria-label": "Kolom nilai yang dipakai grafik",
+            onChange: function (e) { setValueKey(e.target.value); setStatus({ text: "", tone: "" }); },
+            style: {
+              width: "100%", boxSizing: "border-box", minHeight: 44, borderRadius: 12,
+              border: "1.5px solid var(--border)", background: "var(--surface)",
+              color: "var(--text)", padding: "9px 12px", fontSize: "1rem", fontWeight: 650
+            },
+            children: d.valueColumns.map(function (col) {
+              var unitText = (col.unitPrefix + col.unitSuffix) || "tanpa satuan";
+              return c.jsx("option", {
+                value: col.key,
+                children: col.label + " (" + col.key + ") · " + unitText
+              }, col.key);
+            })
+          })
+        ]}) : null,
         warnings.length ? c.jsx("div", {
           style: { color: "var(--bad)", fontWeight: 650, marginTop: 2 },
           children: "⚠ " + warnings.join(" · ")
@@ -1853,7 +2631,7 @@ function pasteDatasetPanel(props) {
       c.jsx("h2", { style: { fontSize: "1.05rem", fontWeight: 800 }, children: "Paste JSON dataset" }),
       c.jsx("p", {
         className: "mt-0.5 text-sm leading-snug text-[var(--dim)]",
-        children: "Paste JSON (atau CSV/TSV dari Excel) di sini, grafiknya langsung dibuat otomatis lengkap dengan klip narasi. Dataset hasil paste tersimpan di browser ini."
+        children: "Paste JSON apa pun (atau CSV/TSV dari Excel) di sini — array datanya dicari otomatis, misalnya prices berisi year/month/usd_per_ton/idr_per_ton. Grafik langsung dibuat lengkap dengan narasi antusias intro sampai outro, lalu tersimpan di browser ini."
       }),
       c.jsx("label", { htmlFor: "paste-json-dataset", style: Object.assign({}, labelStyle, { marginTop: 12 }), children: "Data JSON / CSV" }),
       c.jsx("textarea", {
@@ -1862,7 +2640,7 @@ function pasteDatasetPanel(props) {
         rows: 9,
         spellCheck: false,
         disabled: props.disabled || busy,
-        placeholder: "{\n  \"title\": \"Harga Contoh\",\n  \"unit\": \"Rp/liter\",\n  \"points\": [\n    {\"date\": \"2020-01-01\", \"value\": 9000},\n    {\"date\": \"2021-01-01\", \"value\": 9500}\n  ]\n}",
+        placeholder: "{\n  \"metadata\": {\"commodity\": \"Nickel\", \"currency_converted\": \"IDR\", \"unit\": \"metric_ton\"},\n  \"prices\": [\n    {\"year\": 1999, \"month\": 1, \"usd_per_ton\": 4269, \"idr_per_ton\": 78598694},\n    {\"year\": 2000, \"month\": 1, \"usd_per_ton\": 8310, \"idr_per_ton\": 152999565}\n  ]\n}",
         onChange: function (e) { setText(e.target.value); setStatus({ text: "", tone: "" }); },
         style: Object.assign({}, fieldStyle, {
           fontFamily: "var(--font-mono, ui-monospace, monospace)", fontSize: "0.85rem",
@@ -1932,7 +2710,7 @@ function pasteDatasetPanel(props) {
           }),
           text ? c.jsx("button", {
             type: "button", disabled: props.disabled || busy,
-            onClick: function () { setText(""); setStatus({ text: "", tone: "" }); },
+            onClick: function () { setText(""); setValueKey(""); setStatus({ text: "", tone: "" }); },
             style: Object.assign({}, pill, { color: "var(--bad)", borderColor: "var(--bad)" }),
             children: "Bersihkan"
           }) : null
@@ -1940,7 +2718,7 @@ function pasteDatasetPanel(props) {
       }),
       c.jsx("p", {
         className: "mt-2.5 text-sm leading-snug text-[var(--dim)]",
-        children: "Format yang dikenali: skema dataset bawaan, {title, unit, points:[{date, value}]}, array {date, value}, tanggal/nilai, time/price, data/observations, peta tanggal→nilai, dan CSV/TSV. Tanggal dobel dipakai yang terakhir."
+        children: "Yang dikenali: array data di mana pun (prices/data/observations/records/items/results/series), date/tanggal/time/periode, year+tahun dengan month/bulan, tahun saja, timestamp, nama bulan, value/nilai/price/harga/amount/total dan field seperti idr_per_ton atau price_usd, angka teks Rp15.950 / 15,95 / 1.2M / persen, peta tanggal→nilai, data kolom, dan CSV/TSV. Kalau ada beberapa kolom angka, pilih kolom nilainya di pratinjau. Tanggal dobel dipakai yang terakhir."
       }),
       status.text ? c.jsx("p", {
         role: status.tone === "error" ? "alert" : "status",
