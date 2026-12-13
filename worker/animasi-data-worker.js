@@ -258,7 +258,7 @@ async function tts(request, env) {
 
 async function eleven(request, env) {
   if (!authorized(request, env)) return json({ error: "PIN salah." }, 401);
-  const key = env.AWKOAKWAOAPI || env.ELEVENLABS_API_KEY || env.ELEVEN_LABS_API_KEY || env.XI_API_KEY || env.ELEVENLABS_KEY;
+  const key = env.ELEVEN || env.ELEVENLABS_API_KEY || env.ELEVEN_LABS_API_KEY || env.XI_API_KEY || env.ELEVENLABS_KEY;
   if (!key) return json({ error: "Secret ElevenLabs belum ada di Worker." }, 500);
   let body; try { body = await request.json(); } catch { return json({ error: "JSON tidak valid." }, 400); }
   const text = cleanText(body?.text, 500);
