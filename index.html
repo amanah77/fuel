@@ -287,7 +287,7 @@ function nar9Clips(narration, custom, typed) {
     return clip && clip.date && clip.caption && clip.role !== "random" &&
       String(clip.id || "").indexOf("paste-random-") !== 0;
   });
-  if (narration.template === "empat-klip" && sourceClips.length > 4) {
+  if (sourceClips.length > 4 && sourceClips.some(function (clip) { return String(clip.id || "").indexOf("paste-") === 0; })) {
     var keep = {};
     ["opening", "atl", "ath", "outro"].forEach(function (role) {
       var found = sourceClips.filter(function (clip) {
