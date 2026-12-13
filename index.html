@@ -283,8 +283,23 @@ function nar9Clips(narration, custom, typed) {
   if (!narration || !Array.isArray(narration.clips)) return [];
   custom = custom || {};
   typed = typed || {};
-  return narration.clips
-    .filter(function (clip) { return clip && clip.date && clip.caption && clip.role !== "random" && String(clip.id || "").indexOf("paste-random-") !== 0; })
+  var sourceClips = narration.clips.filter(function (clip) {
+    return clip && clip.date && clip.caption && clip.role !== "random" &&
+      String(clip.id || "").indexOf("paste-random-") !== 0;
+  });
+  if (narration.template === "empat-klip" && sourceClips.length > 4) {
+    var keep = {};
+    ["opening", "atl", "ath", "outro"].forEach(function (role) {
+      var found = sourceClips.filter(function (clip) {
+        return clip.role === role || String(clip.id || "").indexOf("paste-" + role + "-") === 0;
+      })[0];
+      if (found) keep[found.id] = true;
+    });
+    if (Object.keys(keep).length === 4) {
+      sourceClips = sourceClips.filter(function (clip) { return keep[clip.id]; });
+    }
+  }
+  return sourceClips
     .map(function (clip) {
       var id = String(clip.id || clip.date);
       var cu = custom[id];
