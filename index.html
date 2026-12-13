@@ -2285,45 +2285,38 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     var otherPrefix = !/rp|idr/i.test(prefix) && prefix.trim() === "$" ? "dolar " : "";
     return rupiah + otherPrefix + text + word + (unitSuffix ? " " + String(unitSuffix).replace(/^\//, "per ") : "");
   }
-  /* Caption crita: metu terus nang momen munggah/mudhun sing berarti,
-     5-7 kata, tanpa Rupiah nang tengah. */
-  var chosen = {};
-  [0, n - 1, maxIdx, minIdx].forEach(function (i) { chosen[i] = true; });
-  var changes = [];
-  for (var i = 1; i < n; i += 1) {
-    var prev = points[i - 1].value;
-    changes.push({ i: i, score: prev !== 0 ? Math.abs((points[i].value - prev) / prev) : 0 });
-  }
-  changes.sort(function (a, b) { return b.score - a.score; });
-  var maxCaptions = Math.min(12, Math.max(4, n));
-  for (var c = 0; c < changes.length && Object.keys(chosen).length < maxCaptions; c += 1) {
-    var idx = changes[c].i;
-    if (chosen[idx]) continue;
-    var crowded = Object.keys(chosen).some(function (other) {
-      return Math.abs(Number(other) - idx) <= 1 && Number(other) !== 0 && Number(other) !== n - 1;
-    });
-    if (crowded && Object.keys(chosen).length >= 8) continue;
-    chosen[idx] = true;
-  }
-  var indices = Object.keys(chosen).map(Number).sort(function (a, b) { return a - b; });
-  var risePhrases = ["WAH, NAIK TERUS SAMPAI ", "EH, NAIK LAGI KE ", "BELUM BERHENTI, TEMBUS ", "GAS TERUS SAMPAI "];
-  var fallPhrases = ["EH, MALAH TURUN KE ", "WADUH, TURUN LAGI KE ", "LAGI NAPAS DI ", "TURUN TIPIS KE "];
-  var riseCount = 0, fallCount = 0;
-  var captionEvents = indices.map(function (idx) {
-    var pt = points[idx];
-    var caption;
-    if (idx === 0) caption = "DULU CUMA " + shortVal(pt.value, true).toUpperCase() + "! SEKARANG?";
-    else if (idx === n - 1) caption = "SEKARANG SUDAH TEMBUS " + shortVal(pt.value, true).toUpperCase() + "!";
-    else if (idx === maxIdx) caption = "AKHIRNYA REKOR BARU, " + shortVal(pt.value, false).toUpperCase() + "!";
-    else if (idx === minIdx) caption = "SEMPAT ANJLOK KE " + shortVal(pt.value, false).toUpperCase() + "!";
-    else if (pt.value >= points[idx - 1].value) {
-      caption = risePhrases[riseCount % risePhrases.length] + shortVal(pt.value, false).toUpperCase() + "!";
-      riseCount += 1;
-    } else {
-      caption = fallPhrases[fallCount % fallPhrases.length] + shortVal(pt.value, false).toUpperCase() + "!";
-      fallCount += 1;
+  /* Caption crita: owahan kumulatif >30% soko caption pungkasan,
+     maksimal 40% titik, nyambung karo arah sadurunge. */
+  var maxCaptions = Math.max(4, Math.floor(n * 0.4));
+  var events9 = [{ idx: 0, change: 0, dir: 0, prevDir: 0 }];
+  var anchor9 = 0, prevDir9 = 0;
+  for (var i9 = 1; i9 < n; i9 += 1) {
+    var base9 = points[anchor9].value;
+    var change9 = base9 !== 0 ? (points[i9].value - base9) / Math.abs(base9) : 0;
+    if (Math.abs(change9) >= 0.30 && events9.length < maxCaptions) {
+      var dir9 = change9 > 0 ? 1 : -1;
+      events9.push({ idx: i9, change: change9, dir: dir9, prevDir: prevDir9 });
+      prevDir9 = dir9; anchor9 = i9;
     }
-    return { date: pt.date, ms: Dn(pt.date), caption: caption.slice(0, 80) };
+  }
+  [minIdx, maxIdx, n - 1].forEach(function (idx) {
+    if (!events9.some(function (e) { return e.idx === idx; })) {
+      var b = points[anchor9].value;
+      events9.push({ idx: idx, change: b ? (points[idx].value - b) / Math.abs(b) : 0, dir: idx === maxIdx ? 1 : idx === minIdx ? -1 : 0, prevDir: prevDir9 });
+    }
+  });
+  events9.sort(function (a, b) { return a.idx - b.idx; });
+  var captionEvents = events9.map(function (ev) {
+    var pt = points[ev.idx], caption;
+    if (ev.idx === 0) caption = "DULU CUMA " + shortVal(pt.value, true).toUpperCase() + "! SEKARANG?";
+    else if (ev.idx === n - 1) caption = "SEKARANG SUDAH TEMBUS " + shortVal(pt.value, true).toUpperCase() + "!";
+    else if (ev.idx === maxIdx) caption = "AKHIRNYA REKOR BARU, " + shortVal(pt.value, false).toUpperCase() + "!";
+    else if (ev.idx === minIdx) caption = "SEMPAT ANJLOK KE " + shortVal(pt.value, false).toUpperCase() + "!";
+    else if (ev.dir > 0 && ev.prevDir < 0) caption = "HABIS TURUN, EH NAIK KE " + shortVal(pt.value, false).toUpperCase() + "!";
+    else if (ev.dir < 0 && ev.prevDir > 0) caption = "HABIS NAIK, EH TURUN KE " + shortVal(pt.value, false).toUpperCase() + "!";
+    else if (ev.dir > 0) caption = "BELUM BERHENTI, NAIK KE " + shortVal(pt.value, false).toUpperCase() + "!";
+    else caption = "MASIH TURUN, SEKARANG " + shortVal(pt.value, false).toUpperCase() + "!";
+    return { date: pt.date, ms: Dn(pt.date), caption: caption.slice(0, 80), change: ev.change, dir: ev.dir, prevDir: ev.prevDir, idx: ev.idx };
   });
   /* Komentar swara mung 4 klip: awalan, ATL, ATH, akhiran. */
   var clips = [];
@@ -2354,6 +2347,17 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     : "Sekarang sudah tembus " + spokenVal(lastPt.value, true) + "! " + outro;
   voiceClip(n - 1, "outro", endingSpoken,
     "SEKARANG SUDAH TEMBUS " + shortVal(lastPt.value, true).toUpperCase() + "!");
+  var extraEvents = captionEvents.filter(function (e) {
+    return Math.abs(e.change) >= 0.30 && e.idx !== 0 && e.idx !== n - 1 && e.idx !== minIdx && e.idx !== maxIdx;
+  }).sort(function (a, b) { return Math.abs(b.change) - Math.abs(a.change); });
+  for (var x9 = 0; x9 < extraEvents.length && clips.length < 12; x9 += 1) {
+    var ev9 = extraEvents[x9];
+    var spoken9 = ev9.dir > 0 && ev9.prevDir < 0 ? "Habis turun, eh naik lagi ke " + spokenVal(points[ev9.idx].value, false) + "!"
+      : ev9.dir < 0 && ev9.prevDir > 0 ? "Habis naik, eh malah turun ke " + spokenVal(points[ev9.idx].value, false) + "!"
+      : ev9.dir > 0 ? "Belum berhenti, naik lagi ke " + spokenVal(points[ev9.idx].value, false) + "!"
+      : "Masih turun, sekarang " + spokenVal(points[ev9.idx].value, false) + "!";
+    voiceClip(ev9.idx, "moment", spoken9, ev9.caption);
+  }
   clips.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
   return {
     language: "id", autoGenerated: true, template: "empat-klip",
