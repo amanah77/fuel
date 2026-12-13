@@ -2290,15 +2290,28 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   voiceClip(0, "opening",
     "Dulu " + (topic === "data ini" ? "" : topic + " ") + "cuma " + shortVal(first.value, true) + "! Sekarang?",
     "DULU CUMA " + shortVal(first.value, true).toUpperCase() + "! SEKARANG?");
-  if (minIdx !== 0 && minIdx !== n - 1) {
+  if (true) {
     voiceClip(minIdx, "atl",
       "Eh, sempat anjlok ke " + shortVal(points[minIdx].value, false) + "!",
       "SEMPAT ANJLOK KE " + shortVal(points[minIdx].value, false).toUpperCase() + "!");
   }
-  if (maxIdx !== 0 && maxIdx !== n - 1) {
+  if (true) {
     voiceClip(maxIdx, "ath",
       "Wah, tembus rekor baru, " + shortVal(points[maxIdx].value, false) + "!",
       "AKHIRNYA REKOR BARU, " + shortVal(points[maxIdx].value, false).toUpperCase() + "!");
+  }
+  var randomCandidates = indices.filter(function (idx) {
+    return idx !== 0 && idx !== n - 1 && idx !== minIdx && idx !== maxIdx;
+  });
+  if (randomCandidates.length) {
+    var randomIdx = randomCandidates[Math.floor(randomCandidates.length / 2)];
+    var randomUp = points[randomIdx].value >= points[randomIdx - 1].value;
+    voiceClip(randomIdx, "random",
+      randomUp
+        ? "Eh, naik lagi ke " + shortVal(points[randomIdx].value, false) + "!"
+        : "Eh, turun lagi ke " + shortVal(points[randomIdx].value, false) + ".",
+      (randomUp ? "EH, NAIK LAGI KE " : "EH, TURUN LAGI KE ") +
+        shortVal(points[randomIdx].value, false).toUpperCase() + "!");
   }
   var outro = paste9OutroText(title, context.topicText);
   var endingSpoken = maxIdx === n - 1
