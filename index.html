@@ -291,7 +291,7 @@ function nar9Clips(narration, custom, typed) {
       var autoTyped = !!clip.autoTyped && !clip.audioDataUri;
       var typedText = typeof typed[id] === "string" && typed[id].trim()
         ? typed[id].slice(0, 160)
-        : autoTyped ? String(clip.caption).slice(0, 160) : "";
+        : autoTyped ? String(clip.spokenText || clip.caption).slice(0, 240) : "";
       var typedCaption = typedText.trim();
       var builtinDuration = Number(clip.durationSeconds) || 3;
       var isTyped = !!typedCaption && !cu;
@@ -303,7 +303,7 @@ function nar9Clips(narration, custom, typed) {
         id: id,
         date: clip.date,
         ms: Dn(clip.date),
-        caption: typedCaption || String(clip.caption),
+        caption: (typeof typed[id] === "string" && typed[id].trim() ? typedCaption : String(clip.caption)),
         builtinCaption: String(clip.caption),
         typedText: typedText,
         isTyped: isTyped,
