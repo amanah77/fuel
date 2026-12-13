@@ -2411,6 +2411,17 @@ function paste9FinishCandidate(candidate, meta, format, selectedKey) {
     selected.label,
     paste9MetaText(meta, ["unit", "satuan"])
   ].filter(Boolean).join(" ");
+  if (String(unit.unitPrefix || "").trim() === "$" || /usd|dolar|dollar/i.test(String(unit.unitPrefix || "") + " " + String(unit.unitSuffix || ""))) {
+    var rate9 = 18000;
+    try {
+      var savedRate = Number(window.localStorage.getItem("animasi-data-usd-idr-rate"));
+      if (savedRate > 0) rate9 = savedRate;
+    } catch (e) {}
+    analysis.points = analysis.points.map(function (pt) {
+      return Object.assign({}, pt, { value: Math.round(pt.value * rate9) });
+    });
+    unit = { unitPrefix: "Rp", unitSuffix: unit.unitSuffix && !/usd|dolar|dollar/i.test(unit.unitSuffix) ? unit.unitSuffix : "" };
+  }
   var narration = paste9ProvidedNarration(meta, analysis.points) ||
     paste9AutoNarration(analysis.points, unit.unitPrefix, unit.unitSuffix,
       { title: title, topicText: topicText });
