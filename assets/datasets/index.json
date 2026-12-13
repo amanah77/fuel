@@ -10,6 +10,11 @@
       "file": "pertalite.json",
       "slug": "pertalite",
       "title": "Harga Pertalite"
+    },
+    {
+      "file": "dataset-hasil-paste.json",
+      "slug": "dataset-hasil-paste",
+      "title": "Dataset hasil paste"
     }
   ],
   "schemaVersion": 1
