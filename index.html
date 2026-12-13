@@ -437,7 +437,7 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds, captionEvents) {
     return Math.min(0.42, Math.max(0.17, 0.15 + 0.06 * years));
   }
   var gaps = [];
-  var sparse9 = clips.length <= 5 && Array.isArray(captionEvents) && captionEvents.length > 0;
+  var sparse9 = false;
   var lead = clips[0].ms > startMs
     ? Math.min(3, Math.max(0.8, (baseSeconds || 20) * ((clips[0].ms - startMs) / span)))
     : 0;
@@ -501,7 +501,7 @@ function nar9Timeline(clips, startMs, endMs, baseSeconds, captionEvents) {
         return { clip: clips[idx], index: idx, elapsed: elapsed, hook: idx === 0 && elapsed < 3 };
       }
     }
-    if (sparse9) {
+    if (Array.isArray(captionEvents) && captionEvents.length) {
       var ms = dateAt(t);
       var ev = null;
       for (var k = 0; k < captionEvents.length; k += 1) {
