@@ -2237,6 +2237,36 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     if (withRupiah && /rp|idr/i.test(prefix)) return "Rp" + text + word + (unitSuffix || "");
     return prefix + text + word + (unitSuffix || "");
   }
+
+  function spokenVal(value, withRupiah) {
+    var abs = Math.abs(value), num, word = "";
+    if (abs >= 1e12) { num = value / 1e12; word = " triliun"; }
+    else if (abs >= 1e9) { num = value / 1e9; word = " miliar"; }
+    else if (abs >= 1e6) { num = value / 1e6; word = " juta"; }
+    else if (abs >= 1e3) { num = value / 1e3; word = " ribu"; }
+    else num = value;
+    var ones = ["nol","satu","dua","tiga","empat","lima","enam","tujuh","delapan","sembilan","sepuluh","sebelas"];
+    function words(n) {
+      n = Math.floor(n);
+      if (n < 12) return ones[n];
+      if (n < 20) return ones[n - 10] + " belas";
+      if (n < 100) return ones[Math.floor(n / 10)] + " puluh" + (n % 10 ? " " + ones[n % 10] : "");
+      if (n < 1000) return ones[Math.floor(n / 100)] + " ratus" + (n % 100 ? " " + words(n % 100) : "");
+      return String(n);
+    }
+    var rounded = Math.round(num * 100) / 100;
+    var intPart = Math.floor(Math.abs(rounded));
+    var dec = Math.round((Math.abs(rounded) - intPart) * 100);
+    var text = (rounded < 0 ? "minus " : "") + words(intPart);
+    if (dec) {
+      var decText = String(dec).padStart(2, "0").replace(/0$/, "");
+      text += " koma " + decText.split("").map(function (d) { return ones[Number(d)]; }).join(" ");
+    }
+    var prefix = String(unitPrefix || "");
+    var rupiah = withRupiah && /rp|idr/i.test(prefix) ? "rupiah " : "";
+    var otherPrefix = !/rp|idr/i.test(prefix) && prefix.trim() === "$" ? "dolar " : "";
+    return rupiah + otherPrefix + text + word + (unitSuffix ? " " + String(unitSuffix).replace(/^\//, "per ") : "");
+  }
   /* Caption crita: metu terus nang momen munggah/mudhun sing berarti,
      5-7 kata, tanpa Rupiah nang tengah. */
   var chosen = {};
@@ -2288,16 +2318,16 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   }
   var first = points[0], lastPt = points[n - 1];
   voiceClip(0, "opening",
-    "Dulu " + (topic === "data ini" ? "" : topic + " ") + "cuma " + shortVal(first.value, true) + "! Sekarang?",
+    "Dulu " + (topic === "data ini" ? "" : topic + " ") + "cuma " + spokenVal(first.value, true) + "! Sekarang, jadi berapa?",
     "DULU CUMA " + shortVal(first.value, true).toUpperCase() + "! SEKARANG?");
   if (true) {
     voiceClip(minIdx, "atl",
-      "Eh, sempat anjlok ke " + shortVal(points[minIdx].value, false) + "!",
+      "Eh, sempat anjlok ke " + spokenVal(points[minIdx].value, false) + "!",
       "SEMPAT ANJLOK KE " + shortVal(points[minIdx].value, false).toUpperCase() + "!");
   }
   if (true) {
     voiceClip(maxIdx, "ath",
-      "Wah, tembus rekor baru, " + shortVal(points[maxIdx].value, false) + "!",
+      "Wah, rekor baru! Tembus " + spokenVal(points[maxIdx].value, false) + "!",
       "AKHIRNYA REKOR BARU, " + shortVal(points[maxIdx].value, false).toUpperCase() + "!");
   }
   var randomCandidates = indices.filter(function (idx) {
@@ -2308,15 +2338,15 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     var randomUp = points[randomIdx].value >= points[randomIdx - 1].value;
     voiceClip(randomIdx, "random",
       randomUp
-        ? "Eh, naik lagi ke " + shortVal(points[randomIdx].value, false) + "!"
-        : "Eh, turun lagi ke " + shortVal(points[randomIdx].value, false) + ".",
+        ? "Nah, naik lagi! Tembus " + spokenVal(points[randomIdx].value, false) + "!"
+        : "Eh, turun lagi ke " + spokenVal(points[randomIdx].value, false) + ".",
       (randomUp ? "EH, NAIK LAGI KE " : "EH, TURUN LAGI KE ") +
         shortVal(points[randomIdx].value, false).toUpperCase() + "!");
   }
   var outro = paste9OutroText(title, context.topicText);
   var endingSpoken = maxIdx === n - 1
-    ? "Sekarang rekor baru, " + shortVal(lastPt.value, true) + "! " + outro
-    : "Sekarang " + shortVal(lastPt.value, true) + ". " + outro;
+    ? "Sekarang rekor baru, " + spokenVal(lastPt.value, true) + "! " + outro
+    : "Sekarang sudah tembus " + spokenVal(lastPt.value, true) + "! " + outro;
   voiceClip(n - 1, "outro", endingSpoken,
     "SEKARANG SUDAH TEMBUS " + shortVal(lastPt.value, true).toUpperCase() + "!");
   clips.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });

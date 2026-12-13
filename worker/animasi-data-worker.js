@@ -271,7 +271,7 @@ async function eleven(request, env) {
       text,
       model_id: "eleven_turbo_v2_5",
       language_code: "id",
-      voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.55, use_speaker_boost: true }
+      voice_settings: { stability: 0.35, similarity_boost: 0.8, style: 0.75, speed: 1.08, use_speaker_boost: true }
     })
   });
   if (!res.ok) {
