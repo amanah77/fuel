@@ -870,6 +870,17 @@ async function nar9RenderMix(opts) {
         } catch (memeDecodeErr) {}
       }
     }
+    for (var memeDefIdx = 0; memeDefIdx < memePresets.length; memeDefIdx += 1) {
+      var memeDef = memePresets[memeDefIdx];
+      if (memeDef.file && !memeBuffers[memeDef.id]) {
+        try {
+          if (!window.__memeSfxIndex) window.__memeSfxIndex = await (await fetch("assets/sfx/index.json")).json();
+          var memeItem = window.__memeSfxIndex.sounds.filter(function(x){return x.id===memeDef.id;})[0];
+          var memeResp = await fetch(memeItem.data);
+          memeBuffers[memeDef.id] = await ctx.decodeAudioData((await memeResp.arrayBuffer()).slice(0));
+        } catch (memeFileErr) {}
+      }
+    }
     var memeLastAt = -1e9;
     var memeCooldownSec = Math.max(0, Number(opts.meme.cooldown) || 0);
     opts.meme.events.slice().sort(function (a, b) { return a.at - b.at; }).forEach(function (ev) {
@@ -1090,14 +1101,44 @@ function nar9Toggle(label, on, onClick, disabled) {
    custom per preset disimpan di IndexedDB yang sama dengan audio klip
    custom (datasetKey "__meme__"), maks 2,5 detik per bunyi. --- */
 var memePresets = [
-  { id: "vine", label: "Vine Boom" },
-  { id: "bruh", label: "Bruh" },
-  { id: "airhorn", label: "Airhorn" },
-  { id: "sad", label: "Sad Trombone" },
-  { id: "cash", label: "Cash Register" },
-  { id: "scratch", label: "Record Scratch" },
-  { id: "ding", label: "Ding" },
-  { id: "whoosh", label: "Whoosh" }
+  { id: "vine-boom", label: "Vine Boom", file: "assets/sfx/vine-boom.mp3", cat: "down" },
+  { id: "boom-drop", label: "Boom Drop", file: "assets/sfx/boom-drop.mp3", cat: "down" },
+  { id: "bass-808", label: "Bass 808", file: "assets/sfx/bass-808.mp3", cat: "down" },
+  { id: "sub-drop", label: "Sub Drop", file: "assets/sfx/sub-drop.mp3", cat: "down" },
+  { id: "cinematic-slam", label: "Cinematic Slam", file: "assets/sfx/cinematic-slam.mp3", cat: "down" },
+  { id: "thunder-hit", label: "Thunder Hit", file: "assets/sfx/thunder-hit.mp3", cat: "down" },
+  { id: "impact-heavy", label: "Impact Heavy", file: "assets/sfx/impact-heavy.mp3", cat: "down" },
+  { id: "failure-fall", label: "Failure Fall", file: "assets/sfx/failure-fall.mp3", cat: "down" },
+  { id: "failure-deflate", label: "Failure Deflate", file: "assets/sfx/failure-deflate.mp3", cat: "down" },
+  { id: "faller-strong", label: "Sad Faller", file: "assets/sfx/faller-strong.mp3", cat: "down" },
+  { id: "power-down", label: "Power Down", file: "assets/sfx/power-down.mp3", cat: "down" },
+  { id: "glitch", label: "Glitch", file: "assets/sfx/glitch.mp3", cat: "down" },
+  { id: "error-buzz", label: "Error Buzz", file: "assets/sfx/error-buzz.mp3", cat: "down" },
+  { id: "vinyl-stop", label: "Record Scratch", file: "assets/sfx/vinyl-stop.mp3", cat: "down" },
+  { id: "rewind", label: "Rewind Sweep", file: "assets/sfx/rewind.mp3", cat: "down" },
+  { id: "airhorn", label: "Airhorn Meme", file: "assets/sfx/airhorn.mp3", cat: "up" },
+  { id: "cash-register", label: "Cash Register", file: "assets/sfx/cash-register.mp3", cat: "up" },
+  { id: "coin-drop", label: "Coin Drop", file: "assets/sfx/coin-drop.mp3", cat: "up" },
+  { id: "coins-pour", label: "Coins Pour", file: "assets/sfx/coins-pour.mp3", cat: "up" },
+  { id: "coin-ping", label: "Coin Ping", file: "assets/sfx/coin-ping.mp3", cat: "up" },
+  { id: "ding", label: "Ding", file: "assets/sfx/ding.mp3", cat: "up" },
+  { id: "success-fanfare", label: "Success Fanfare", file: "assets/sfx/success-fanfare.mp3", cat: "up" },
+  { id: "success-chime", label: "Success Chime", file: "assets/sfx/success-chime.mp3", cat: "up" },
+  { id: "applause", label: "Applause", file: "assets/sfx/applause.mp3", cat: "up" },
+  { id: "confetti", label: "Confetti", file: "assets/sfx/confetti.mp3", cat: "up" },
+  { id: "fireworks", label: "Fireworks", file: "assets/sfx/fireworks.mp3", cat: "up" },
+  { id: "riser", label: "Riser", file: "assets/sfx/riser.mp3", cat: "up" },
+  { id: "riser-tension", label: "Riser Tension", file: "assets/sfx/riser-tension.mp3", cat: "up" },
+  { id: "whoosh-fast", label: "Whoosh Fast", file: "assets/sfx/whoosh-fast.mp3", cat: "both" },
+  { id: "whoosh-short", label: "Whoosh Short", file: "assets/sfx/whoosh-short.mp3", cat: "both" },
+  { id: "zip-in", label: "Zip In", file: "assets/sfx/zip-in.mp3", cat: "both" },
+  { id: "pop", label: "Pop Bubble", file: "assets/sfx/pop.mp3", cat: "both" },
+  { id: "spring", label: "Spring Bounce", file: "assets/sfx/spring.mp3", cat: "both" },
+  { id: "zoom-in", label: "Zoom In", file: "assets/sfx/zoom-in.mp3", cat: "both" },
+  { id: "alarm", label: "Alarm", file: "assets/sfx/alarm.mp3", cat: "opening" },
+  { id: "gong", label: "Gong", file: "assets/sfx/gong.mp3", cat: "opening" },
+  { id: "countdown", label: "Countdown Beeps", file: "assets/sfx/countdown.mp3", cat: "opening" },
+  { id: "logo-sting", label: "Logo Sting", file: "assets/sfx/logo-sting.mp3", cat: "outro" }
 ];
 function memePresetLabel(id) {
   var found = memePresets.filter(function (x) { return x.id === id; })[0];
@@ -1106,7 +1147,7 @@ function memePresetLabel(id) {
 var memeSettingsKey = "animasi-data-meme-v3";
 function memeDefaultSettings() {
   return { on: true, volume: 65, cooldown: 0.65,
-    sel: { opening: "airhorn", up: "acak", down: "acak", outro: "cash" } };
+    sel: { opening: "airhorn", up: "acak", down: "acak", outro: "cash-register" } };
 }
 function memeLoadSettings() {
   var d = memeDefaultSettings();
@@ -1198,17 +1239,17 @@ function memeBuildEvents(points, narData, timeline) {
 }
 function memeResolveEvents(events, sel) {
   sel = sel || memeDefaultSettings().sel;
-  var upPool = ["cash", "ding", "airhorn", "whoosh", "bruh"];
-  var downPool = ["vine", "bruh", "sad", "scratch", "whoosh"];
+  var upPool = memePresets.filter(function(x){return x.cat==="up"||x.cat==="both";}).map(function(x){return x.id;});
+  var downPool = memePresets.filter(function(x){return x.cat==="down"||x.cat==="both";}).map(function(x){return x.id;});
   return (events || []).map(function (ev) {
     var cat = ev.cat === "ath" ? "up" : ev.cat === "atl" ? "down" : ev.cat;
     var choice = sel[cat] || "acak";
     var preset = choice;
     if (choice === "acak") {
       if (ev.cat === "ath") preset = "airhorn";
-      else if (ev.cat === "atl") preset = "vine";
+      else if (ev.cat === "atl") preset = "vine-boom";
       else if (ev.cat === "opening") preset = "airhorn";
-      else if (ev.cat === "outro") preset = "cash";
+      else if (ev.cat === "outro") preset = "cash-register";
       else {
         var pool = ev.cat === "down" ? downPool : upPool;
         var seed = Math.abs(ev.index * 7 + Math.floor(ev.ms / 86400000));
@@ -1385,6 +1426,23 @@ function memePlayLive(st, memeSt, preset, volume, custom) {
     });
     return true;
   }
+  var presetDef = memePresets.filter(function (x) { return x.id === preset; })[0];
+  if (presetDef && presetDef.file) {
+    var fileKey = "file::" + preset;
+    var fileCached = memeSt && memeSt.buffers ? memeSt.buffers[fileKey] : null;
+    if (fileCached) { memePlayBuffer(ctx, dest, fileCached, ctx.currentTime + 0.01); return true; }
+    fetch("assets/sfx/index.json").then(function(r){return r.json();}).then(function(d){var it=d.sounds.filter(function(x){return x.id===preset;})[0];return fetch(it.data);}).then(function (r) { return r.arrayBuffer(); })
+      .then(function (buf) { return ctx.decodeAudioData(buf.slice(0)); })
+      .then(function (buffer) {
+        if (memeSt && memeSt.buffers) memeSt.buffers[fileKey] = buffer;
+        var dest2 = memeMaster(st, volume);
+        if (dest2) memePlayBuffer(ctx, dest2, buffer, ctx.currentTime + 0.01);
+      }).catch(function () {
+        var dest3 = memeMaster(st, volume);
+        if (dest3) memeSynth(ctx, dest3, preset, ctx.currentTime + 0.01);
+      });
+    return true;
+  }
   memeSynth(ctx, dest, preset, ctx.currentTime + 0.01);
   return true;
 }
@@ -1414,7 +1472,7 @@ function memePanel(props) {
     try {
       await nar9CustomDelete("__meme__", preset);
       props.onCustom(preset, null);
-      setStatus(memePresetLabel(preset) + " kembali memakai sound bawaan WebAudio.", "success");
+      setStatus(memePresetLabel(preset) + " kembali memakai sound bawaan CC0.", "success");
     } catch (e) {
       setStatus("Audio custom tidak bisa dihapus. Coba lagi ya.", "error");
     }
@@ -1445,7 +1503,7 @@ function memePanel(props) {
       c.jsx("div", { className: "font-bold", children: "Meme Sound — V.3 Meme Edition" }),
       c.jsx("p", {
         className: "mt-0.5 text-sm leading-snug text-[var(--dim)]",
-        children: "Spam sound meme generik buatan WebAudio (tanpa file berhak cipta) yang bunyi otomatis di awalan, momen caption/swara naik-turun 30%, ATH, ATL, dan akhiran. Ikut masuk ekspor video 1080×1920. Ada cooldown dan limiter supaya spam-nya tidak clipping, dan kecepatan grafik tidak diubah."
+        children: "Spam 38 sound meme CC0/public domain (patokan jenis meme populer Indonesia, file soko repo CC0) yang bunyi otomatis di awalan, momen caption/swara naik-turun 30%, ATH, ATL, dan akhiran. Ikut masuk ekspor video 1080×1920. Ada cooldown dan limiter supaya spam-nya tidak clipping, dan kecepatan grafik tidak diubah."
       }),
       c.jsxs("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }, children: [
         nar9Toggle("Meme Sound", props.on, props.onToggle, props.disabled)
