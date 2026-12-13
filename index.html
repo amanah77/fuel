@@ -284,7 +284,7 @@ function nar9Clips(narration, custom, typed) {
   custom = custom || {};
   typed = typed || {};
   return narration.clips
-    .filter(function (clip) { return clip && clip.date && clip.caption && clip.role !== "random"; })
+    .filter(function (clip) { return clip && clip.date && clip.caption && clip.role !== "random" && String(clip.id || "").indexOf("paste-random-") !== 0; })
     .map(function (clip) {
       var id = String(clip.id || clip.date);
       var cu = custom[id];
