@@ -2312,10 +2312,16 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
     else if (ev.idx === n - 1) caption = "SEKARANG SUDAH TEMBUS " + shortVal(pt.value, true).toUpperCase() + "!";
     else if (ev.idx === maxIdx) caption = "AKHIRNYA REKOR BARU, " + shortVal(pt.value, false).toUpperCase() + "!";
     else if (ev.idx === minIdx) caption = "SEMPAT ANJLOK KE " + shortVal(pt.value, false).toUpperCase() + "!";
-    else if (ev.dir > 0 && ev.prevDir < 0) caption = "HABIS TURUN, EH NAIK KE " + shortVal(pt.value, false).toUpperCase() + "!";
-    else if (ev.dir < 0 && ev.prevDir > 0) caption = "HABIS NAIK, EH TURUN KE " + shortVal(pt.value, false).toUpperCase() + "!";
-    else if (ev.dir > 0) caption = "BELUM BERHENTI, NAIK KE " + shortVal(pt.value, false).toUpperCase() + "!";
-    else caption = "MASIH TURUN, SEKARANG " + shortVal(pt.value, false).toUpperCase() + "!";
+    else {
+      var mix9 = ev.dir > 0
+        ? ["WAH, NAIK LAGI KE ", "EH, TEMBUS ", "GAS TERUS SAMPAI ", "NAIK LAGI NIH, ", "WUIH, SAMPAI "]
+        : ["WADUH, TURUN KE ", "EH, TURUN LAGI KE ", "LAGI NAPAS DI ", "TURUN NIH, SEKARANG ", "YAH, KE "];
+      var phrase9 = mix9[(ev.idx + events9.indexOf(ev)) % mix9.length];
+      if (ev.prevDir !== 0 && ev.dir !== ev.prevDir && events9.indexOf(ev) % 3 === 0) {
+        phrase9 = ev.dir > 0 ? "HABIS TURUN, EH NAIK KE " : "HABIS NAIK, EH TURUN KE ";
+      }
+      caption = phrase9 + shortVal(pt.value, false).toUpperCase() + "!";
+    }
     return { date: pt.date, ms: Dn(pt.date), caption: caption.slice(0, 80), change: ev.change, dir: ev.dir, prevDir: ev.prevDir, idx: ev.idx };
   });
   /* Komentar swara mung 4 klip: awalan, ATL, ATH, akhiran. */
@@ -2352,10 +2358,14 @@ function paste9AutoNarration(points, unitPrefix, unitSuffix, context) {
   }).sort(function (a, b) { return Math.abs(b.change) - Math.abs(a.change); });
   for (var x9 = 0; x9 < extraEvents.length && clips.length < 12; x9 += 1) {
     var ev9 = extraEvents[x9];
-    var spoken9 = ev9.dir > 0 && ev9.prevDir < 0 ? "Habis turun, eh naik lagi ke " + spokenVal(points[ev9.idx].value, false) + "!"
-      : ev9.dir < 0 && ev9.prevDir > 0 ? "Habis naik, eh malah turun ke " + spokenVal(points[ev9.idx].value, false) + "!"
-      : ev9.dir > 0 ? "Belum berhenti, naik lagi ke " + spokenVal(points[ev9.idx].value, false) + "!"
-      : "Masih turun, sekarang " + spokenVal(points[ev9.idx].value, false) + "!";
+    var mixSpoken9 = ev9.dir > 0
+      ? ["Wah, naik lagi ke ", "Eh, tembus ", "Gas terus sampai ", "Naik lagi nih, "]
+      : ["Waduh, turun ke ", "Eh, turun lagi ke ", "Lagi napas di ", "Yah, sekarang "];
+    var phraseSpoken9 = mixSpoken9[(ev9.idx + x9) % mixSpoken9.length];
+    if (ev9.prevDir !== 0 && ev9.dir !== ev9.prevDir && x9 % 3 === 0) {
+      phraseSpoken9 = ev9.dir > 0 ? "Habis turun, eh naik lagi ke " : "Habis naik, eh malah turun ke ";
+    }
+    var spoken9 = phraseSpoken9 + spokenVal(points[ev9.idx].value, false) + "!";
     voiceClip(ev9.idx, "moment", spoken9, ev9.caption);
   }
   clips.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
