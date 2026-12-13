@@ -1055,6 +1055,10 @@ function nar9Panel(props) {
   var batchState = k.useState({ running: false, done: 0, total: 0, current: "" }),
     batch = batchState[0], setBatch = batchState[1];
   var batchCancelRef = k.useRef(false);
+  var autoState = k.useState(function () {
+    try { return window.localStorage.getItem("animasi-data-auto-eleven") !== "0"; } catch (e) { return true; }
+  }), autoEleven = autoState[0], setAutoEleven = autoState[1];
+  var autoAttemptRef = k.useRef("");
   var previewState = k.useState(null), previewId = previewState[0], setPreviewId = previewState[1];
   var previewRef = k.useRef(null);
   var previewTtsRef = k.useRef(false);
@@ -1322,6 +1326,18 @@ function nar9Panel(props) {
   var googleCount = clips.filter(function (clip) { return clip.isGoogle; }).length;
   var typedCount = clips.filter(function (clip) { return clip.typedText && clip.typedText.trim(); }).length;
   var googleQueueCount = clips.filter(googleClipEligible).length;
+  k.useEffect(function () {
+    if (!autoEleven || !String(googlePin || "").trim() || batch.running || busy) return;
+    var queue = clips.filter(googleClipEligible);
+    if (!queue.length) return;
+    var attemptKey = props.datasetKey + "::" + queue.map(function (clip) {
+      return clip.id + ":" + clip.typedText;
+    }).join("|");
+    if (autoAttemptRef.current === attemptKey) return;
+    autoAttemptRef.current = attemptKey;
+    var timer = window.setTimeout(function () { generateAllGoogle(); }, 600);
+    return function () { window.clearTimeout(timer); };
+  }, [autoEleven, googlePin, props.datasetKey, googleQueueCount]);
   var pill = {
     minHeight: 40, padding: "0 14px", borderRadius: 999, fontWeight: 700, fontSize: "0.85rem",
     border: "1.5px solid var(--border)", background: "var(--surface)", color: "var(--text)", cursor: "pointer"
@@ -1517,6 +1533,16 @@ function nar9Panel(props) {
           onChange: function (e) { changePin(e.target.value); },
           style: { minHeight: 44, borderRadius: 12, border: "1.5px solid var(--border)", padding: "0 12px", background: "var(--surface)", color: "var(--text)" }
         }),
+        c.jsxs("label", { style: { display: "flex", alignItems: "center", gap: 8, fontWeight: 700 }, children: [
+          c.jsx("input", {
+            type: "checkbox", checked: autoEleven,
+            onChange: function (e) {
+              setAutoEleven(e.target.checked);
+              try { window.localStorage.setItem("animasi-data-auto-eleven", e.target.checked ? "1" : "0"); } catch (err) {}
+            }
+          }),
+          "Auto ElevenLabs pas paste JSON"
+        ]}),
         c.jsx("button", {
           type: "button", disabled: props.disabled || !!busy, onClick: generateAllGoogle,
           style: { minHeight: 48, borderRadius: 999, border: "none", background: "#14161a", color: "#ffc400", fontWeight: 800, cursor: "pointer" },
